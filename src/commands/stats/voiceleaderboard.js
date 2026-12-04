@@ -38,7 +38,8 @@ module.exports = {
     if (timeframe === 'month') {
       const { state, standings } = await getCompetitionStandings(interaction.guild.id, {
         includeLiveVoice: true,
-        client: interaction.client
+        client: interaction.client,
+        forceRoleRefresh: true
       });
       const monthNum = getMonthNumberFromKey(state.activeMonth);
       subtitle = `Top 10 thành viên đàm thoại siêng năng nhất • Tháng ${monthNum}`;
@@ -72,7 +73,8 @@ module.exports = {
 
       const filtered = await filterExcludedRoleEntries(
         interaction.guild,
-        Array.from(mergedMap.values())
+        Array.from(mergedMap.values()),
+        { forceRefresh: true }
       );
 
       topEntries = filtered

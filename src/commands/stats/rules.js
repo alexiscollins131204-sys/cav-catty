@@ -53,8 +53,8 @@ module.exports = {
         {
           name: '🚫 Role miễn đua & Lệnh kiểm tra',
           value: [
-            `• Thành viên có role ${excludedText} (**No Racing**) không tính điểm đua.`,
-            '• Chỉ role **cao hơn role của bot** mới dùng được `/voiceleaderboard` và `/textleaderboard` để tránh spam.'
+            `• Thành viên có role ${excludedText} (**No Racing**) sẽ tạm đóng băng và ẩn điểm về **0** (gỡ role ra sẽ khôi phục lại điểm cũ).`,
+            '• Chỉ role **cao hơn role của bot** mới dùng được `/voiceleaderboard`, `/textleaderboard`, `/checkuser` để tránh spam.'
           ].join('\n'),
           inline: false
         },

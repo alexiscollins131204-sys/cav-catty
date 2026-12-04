@@ -283,3 +283,45 @@ test('renderLeaderboardCard produces valid PNG buffers for Voice Active and Chat
   });
   assert.equal(emptyChatPng.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
 });
+
+const { computeCheckUserStats } = require('../src/commands/stats/checkuser');
+
+test('computeCheckUserStats hides points as 0 when No Racing is assigned and restores 300p when removed', () => {
+  const standings = calculateCompetitionStandings([
+    { userId: 'u-300', username: 'UserA', messageCount: 50, voiceDuration: 18_000, voiceCamDuration: 0 }
+  ]);
+
+  // Normal state: shows 50 chat pts & 300m (300 voice pts)
+  const visible = computeCheckUserStats({
+    targetUserId: 'u-300',
+    timeframe: 'month',
+    isExcluded: false,
+    standings
+  });
+  assert.equal(visible.isExcluded, false);
+  assert.equal(visible.chatPoints, 50);
+  assert.equal(visible.voiceDuration, 18_000);
+  assert.equal(visible.voicePoints, 300);
+
+  // Assigned No Racing -> temporarily shows 0 across chat & voice
+  const paused = computeCheckUserStats({
+    targetUserId: 'u-300',
+    timeframe: 'month',
+    isExcluded: true,
+    standings
+  });
+  assert.equal(paused.isExcluded, true);
+  assert.equal(paused.chatPoints, 0);
+  assert.equal(paused.voiceDuration, 0);
+  assert.equal(paused.voicePoints, 0);
+
+  // Removed No Racing -> restored to 300 voice pts & 50 chat pts
+  const restored = computeCheckUserStats({
+    targetUserId: 'u-300',
+    timeframe: 'month',
+    isExcluded: false,
+    standings
+  });
+  assert.equal(restored.voicePoints, 300);
+  assert.equal(restored.chatPoints, 50);
+});

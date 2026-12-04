@@ -269,4 +269,58 @@ test('End-to-end flow: chat anti-spam, voice+cam tracking, monthly announcement,
   assert.equal(after.state.activeCycleId, '2026-12');
   assert.equal(after.standings.users.length, 0);
   assert.equal(mockRepo._debug.monthlyResults.length, 1);
+
+  // 4. Pause/Restore No Racing + manual /resetall (resetCompetitionCycle)
+  const { resetCompetitionCycle } = require(monthlyPath);
+  const { EXCLUDED_ROLE_IDS } = require('../src/config/competition');
+  const noRaceRoleId = Array.from(EXCLUDED_ROLE_IDS)[0];
+
+  await mockRepo.incrementVoiceBatch([{
+    guildId,
+    userId: 'u-300',
+    username: 'User300',
+    cycleId: after.state.activeCycleId,
+    voiceSeconds: 18_000,
+    camSeconds: 0
+  }], '2026-12-04');
+
+  let hasRole = true;
+  const dynamicClient = {
+    guilds: {
+      cache: new Map([[guildId, {
+        id: guildId,
+        members: {
+          cache: new Map(),
+          fetch: async ({ user }) => ({
+            id: user,
+            roles: { cache: new Map(hasRole ? [[noRaceRoleId, { id: noRaceRoleId }]] : []) }
+          })
+        }
+      }]])
+    }
+  };
+
+  // While holding No Racing: hidden from standings, DB still retains 18,000s
+  const whilePaused = await getCompetitionStandings(guildId, {
+    includeLiveVoice: false,
+    client: dynamicClient,
+    forceRoleRefresh: true
+  });
+  assert.equal(whilePaused.standings.users.some(u => u.userId === 'u-300'), false);
+
+  // When No Racing is removed: 300 voice points return immediately
+  hasRole = false;
+  const afterUnpaused = await getCompetitionStandings(guildId, {
+    includeLiveVoice: false,
+    client: dynamicClient,
+    forceRoleRefresh: true
+  });
+  assert.equal(afterUnpaused.standings.voiceBoard[0].userId, 'u-300');
+  assert.equal(afterUnpaused.standings.voiceBoard[0].voicePoints, 300);
+
+  // Manual reset via resetCompetitionCycle wipes points back to 0 without sending announcement
+  const manualReset = await resetCompetitionCycle(dynamicClient, guildId, { rollToNextMonth: false });
+  assert.equal(manualReset.ok, true);
+  const afterManualReset = await getCompetitionStandings(guildId, { includeLiveVoice: false });
+  assert.equal(afterManualReset.standings.users.length, 0);
 });

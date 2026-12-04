@@ -3,7 +3,7 @@ const {
   VOICE_SYNC_INTERVAL_MS
 } = require('../config/competition');
 const { recordVoiceBatch } = require('./guildStateService');
-const { hasExcludedRole } = require('./roleHelper');
+const { hasExcludedRole, resolveGuildMember } = require('./roleHelper');
 
 // In-memory map: `${guildId}:${userId}` -> {
 //   guildId, userId, username, channelId, isEligible, hasCam, lastTick
@@ -11,6 +11,7 @@ const { hasExcludedRole } = require('./roleHelper');
 const voiceSessions = new Map();
 
 let syncTimer = null;
+let trackedClient = null;
 
 function getSessionKey(guildId, userId) {
   return `${guildId}:${userId}`;
@@ -149,6 +150,30 @@ async function flushActiveVoiceSessions(targetGuildId = null) {
 
   for (const session of voiceSessions.values()) {
     if (targetGuildId && session.guildId !== targetGuildId) continue;
+
+    // Re-verify live No Racing role status even if GuildMembers gateway intent is disabled
+    if (trackedClient) {
+      const guild = trackedClient.guilds?.cache?.get(session.guildId);
+      if (guild) {
+        const freshMember = await resolveGuildMember(guild, session.userId, { force: true });
+        const excludedNow = hasExcludedRole(freshMember);
+        if (excludedNow && session.isEligible) {
+          session.isEligible = false;
+          session.lastTick = now;
+          continue;
+        }
+        if (!excludedNow && !session.isEligible) {
+          const liveVoiceState = guild.voiceStates?.cache?.get(session.userId);
+          if (liveVoiceState && isVoiceStateEligible({ ...liveVoiceState, member: freshMember || liveVoiceState.member })) {
+            session.isEligible = true;
+            session.hasCam = Boolean(liveVoiceState.selfVideo);
+            session.lastTick = now;
+            continue;
+          }
+        }
+      }
+    }
+
     const delta = consumeSessionElapsed(session, now);
     if (delta.voiceSeconds > 0 || delta.camSeconds > 0) {
       batch.push({
@@ -209,6 +234,7 @@ function getLiveUnsavedVoiceMap(guildId) {
  * Scan members already sitting in voice channels when the bot boots up.
  */
 function scanActiveVoices(client) {
+  trackedClient = client;
   let eligibleCount = 0;
   let totalCount = 0;
   const now = Date.now();

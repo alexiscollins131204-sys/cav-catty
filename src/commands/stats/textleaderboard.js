@@ -33,14 +33,17 @@ module.exports = {
     if (timeframe === 'month') {
       const { state, standings } = await getCompetitionStandings(interaction.guild.id, {
         includeLiveVoice: true,
-        client: interaction.client
+        client: interaction.client,
+        forceRoleRefresh: true
       });
       const monthNum = getMonthNumberFromKey(state.activeMonth);
       subtitle = `Top 10 thành viên tương tác tích cực nhất • Tháng ${monthNum}`;
       topEntries = standings.chatBoard.slice(0, 10);
     } else {
       const rows = await getDailyGuildAggregates(interaction.guild.id, timeframe);
-      const filtered = await filterExcludedRoleEntries(interaction.guild, rows);
+      const filtered = await filterExcludedRoleEntries(interaction.guild, rows, {
+        forceRefresh: true
+      });
 
       topEntries = filtered
         .map(u => ({

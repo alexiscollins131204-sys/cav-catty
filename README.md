@@ -11,9 +11,9 @@ Bot Discord.js quản lý cuộc thi tương tác hàng tháng cho server CAV (s
   - Chỉ tính khi **không tắt mic** (`mute`) và **không tắt loa** (`deaf`), không tính kênh AFK hoặc bot.
   - **Bật camera** trong room (vẫn mở mic & loa): **x2 điểm Voice** (`2 điểm/phút`).
 - **Role miễn đua (`No Racing`):**
-  - Thành viên có role ID `1578425612467707956` (hoặc cấu hình trong `EXCLUDED_ROLE_IDS`) **không được tính điểm đua** và không xuất hiện trên bảng xếp hạng.
+  - Thành viên có role ID `1578425612467707956` (hoặc cấu hình trong `EXCLUDED_ROLE_IDS`) sẽ tạm đóng băng và **ẩn điểm Chat/Voice về `0`** trên mọi bảng xếp hạng và `/checkuser`; điểm đã tích trước đó được giữ nguyên trong DB và tự hiện lại khi gỡ role.
 - **Quyền gọi lệnh check (Anti-spam bot):**
-  - Chỉ thành viên có **role cao hơn role cao nhất của bot** trong server (hoặc chủ server) mới gọi được lệnh check `/voiceleaderboard` và `/textleaderboard`.
+  - Chỉ thành viên có **role cao hơn role cao nhất của bot** trong server (hoặc chủ server) mới gọi được lệnh check `/voiceleaderboard`, `/textleaderboard`, `/checkuser`.
 - **Điểm Final (chỉ tổng kết vào cuối tháng):**
   - **Hạng mục Chat:** 🥇 Top 1: `5 điểm` | 🥈 Top 2: `3 điểm` | 🥉 Top 3: `1 điểm`
   - **Hạng mục Voice:** 🥇 Top 1: `5 điểm` | 🥈 Top 2: `3 điểm` | 🥉 Top 3: `1 điểm`
@@ -55,7 +55,9 @@ Bot Discord.js quản lý cuộc thi tương tác hàng tháng cho server CAV (s
 
 - `/voiceleaderboard [time]` — Ảnh bảng xếp hạng **Voice Active Top 10** *(chỉ role cao hơn role bot)*.
 - `/textleaderboard [time]` — Ảnh bảng xếp hạng **Chiến Thần Cày Chat Top 10** *(chỉ role cao hơn role bot)*.
+- `/checkuser [user] [time]` — Xem điểm Chat & Voice cá nhân của một thành viên *(chỉ role cao hơn role bot)*.
 - `/rules` — Xem tổng hợp thể lệ cuộc thi CAV Catty.
+- `/resetall [send_announcement] [roll_next_month] [channel]` *(Admin)* — Chốt tháng (tùy chọn) & reset toàn bộ điểm cuộc thi về `0` thủ công.
 - `/competition set-channel <channel>` *(Admin)* — Đặt kênh gửi thông báo cuối tháng.
 - `/competition preview` *(Admin)* — Xem trước tin nhắn thông báo cuối tháng (không ping `@everyone`, không reset).
 - `/competition finalize` *(Admin)* — Chốt tháng & reset điểm thủ công.

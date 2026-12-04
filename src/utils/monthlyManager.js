@@ -220,6 +220,54 @@ async function finalizeAndResetMonth(client, guildId, options = {}) {
 }
 
 /**
+ * Reset all active competition points to 0 without posting a monthly announcement.
+ * Preserves daily_stats and monthly_results history.
+ */
+async function resetCompetitionCycle(client, guildId, options = {}) {
+  const { rollToNextMonth = false } = options;
+
+  if (finalizingGuilds.has(guildId)) {
+    return { ok: false, reason: 'already_finalizing' };
+  }
+
+  finalizingGuilds.add(guildId);
+  try {
+    await flushActiveVoiceSessions(guildId);
+
+    const state = await getOrInitGuildState(guildId);
+    const currentCalendarMonth = getCurrentMonthKeyVN();
+    let nextActiveMonth = state.activeMonth;
+
+    if (rollToNextMonth) {
+      const rolledMonth = getNextMonthKey(state.activeMonth);
+      nextActiveMonth = rolledMonth < currentCalendarMonth ? currentCalendarMonth : rolledMonth;
+    } else {
+      nextActiveMonth = currentCalendarMonth;
+    }
+
+    const nextCycleId = `${nextActiveMonth}#${Date.now()}`;
+    const updatedState = await updateGuildState(guildId, {
+      activeMonth: nextActiveMonth,
+      activeCycleId: nextCycleId
+    });
+
+    resetActiveVoiceTimers(guildId);
+
+    console.log(`🔄 [CAV Catty] Đã reset thủ công toàn bộ điểm guild ${guildId} sang cycle ${updatedState.activeCycleId}.`);
+
+    return {
+      ok: true,
+      previousCycleId: state.activeCycleId,
+      newCycleId: updatedState.activeCycleId,
+      activeMonth: updatedState.activeMonth,
+      monthNumber: getMonthNumberFromKey(updatedState.activeMonth)
+    };
+  } finally {
+    finalizingGuilds.delete(guildId);
+  }
+}
+
+/**
  * Check whether the current VN timestamp is at or past the end-of-month announcement trigger,
  * or whether the calendar month rolled over while the bot was offline.
  */
@@ -272,6 +320,7 @@ module.exports = {
   getCompetitionStandings,
   buildPreviewAnnouncement,
   finalizeAndResetMonth,
+  resetCompetitionCycle,
   shouldTriggerMonthlyFinalize,
   checkAndFinalizeAllGuilds
 };
