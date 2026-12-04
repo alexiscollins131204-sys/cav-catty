@@ -24,8 +24,9 @@ function getSessionKey(guildId, userId) {
  * - User is not a bot
  * - User does NOT have an excluded ("No Racing") role
  * - Channel is not the guild's AFK channel and not in IGNORED_VOICE_CHANNEL_IDS
- * - Mic is NOT muted (selfMute or serverMute)
  * - Speaker/audio is NOT deafened (selfDeaf or serverDeaf)
+ * - Either mic is NOT muted (x1 normal, or x2 if cam ON), OR cam is ON with mic muted (x1)
+ * - Muted + deafened (or muted without cam) -> NOT counted
  *
  * @param {import('discord.js').VoiceState} voiceState
  */
@@ -37,9 +38,21 @@ function isVoiceStateEligible(voiceState) {
     return false;
   }
   if (IGNORED_VOICE_CHANNEL_IDS.has(voiceState.channelId)) return false;
-  if (voiceState.mute) return false; // covers selfMute || serverMute
   if (voiceState.deaf) return false; // covers selfDeaf || serverDeaf
+  if (voiceState.mute && !voiceState.selfVideo) return false; // muted without cam -> not counted
   return true;
+}
+
+/**
+ * Determine whether a VoiceState earns the x2 camera bonus:
+ * requires camera ON + mic unmuted + speaker undeafened.
+ * (Camera ON + mic muted still earns x1 via isVoiceStateEligible, not x2.)
+ *
+ * @param {import('discord.js').VoiceState} voiceState
+ */
+function isVoiceCamBonusEligible(voiceState) {
+  if (!isVoiceStateEligible(voiceState)) return false;
+  return Boolean(voiceState.selfVideo) && !voiceState.mute && !voiceState.deaf;
 }
 
 /**
@@ -109,7 +122,7 @@ async function handleVoiceTransition(newState) {
   }
 
   const eligible = isVoiceStateEligible(newState);
-  const hasCam = Boolean(newState.selfVideo);
+  const hasCam = isVoiceCamBonusEligible(newState);
 
   // Flush accumulated seconds under previous state before switching flags
   if (delta.voiceSeconds > 0 || delta.camSeconds > 0) {
@@ -165,8 +178,9 @@ async function flushActiveVoiceSessions(targetGuildId = null) {
         if (!excludedNow && !session.isEligible) {
           const liveVoiceState = guild.voiceStates?.cache?.get(session.userId);
           if (liveVoiceState && isVoiceStateEligible({ ...liveVoiceState, member: freshMember || liveVoiceState.member })) {
+            const refreshedState = { ...liveVoiceState, member: freshMember || liveVoiceState.member };
             session.isEligible = true;
-            session.hasCam = Boolean(liveVoiceState.selfVideo);
+            session.hasCam = isVoiceCamBonusEligible(refreshedState);
             session.lastTick = now;
             continue;
           }
@@ -252,7 +266,7 @@ function scanActiveVoices(client) {
           username: voiceState.member?.user?.username || 'Unknown',
           channelId: voiceState.channelId,
           isEligible: eligible,
-          hasCam: Boolean(voiceState.selfVideo),
+          hasCam: isVoiceCamBonusEligible(voiceState),
           lastTick: now
         });
       }
@@ -278,6 +292,7 @@ function startVoiceSyncLoop() {
 module.exports = {
   voiceSessions,
   isVoiceStateEligible,
+  isVoiceCamBonusEligible,
   consumeSessionElapsed,
   handleVoiceTransition,
   flushActiveVoiceSessions,

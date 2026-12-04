@@ -10,9 +10,10 @@ function parseIdList(raw) {
 }
 
 const DEFAULT_EXCLUDED_ROLE_IDS = '1578425612467707956';
-const rawExcludedRoles = process.env.EXCLUDED_ROLE_IDS !== undefined
-  ? process.env.EXCLUDED_ROLE_IDS
-  : DEFAULT_EXCLUDED_ROLE_IDS;
+const DEFAULT_IGNORED_TEXT_CHANNEL_IDS = '1307136276658520114,1307136198929809509';
+
+const rawExcludedRoles = (process.env.EXCLUDED_ROLE_IDS || '').trim() || DEFAULT_EXCLUDED_ROLE_IDS;
+const rawIgnoredTextChannels = (process.env.IGNORED_TEXT_CHANNEL_IDS || '').trim() || DEFAULT_IGNORED_TEXT_CHANNEL_IDS;
 
 module.exports = {
   BOT_NAME: 'CAV Catty',
@@ -41,7 +42,7 @@ module.exports = {
     process.env.PRIZE_TOP3 || '40.000'
   ],
 
-  IGNORED_TEXT_CHANNEL_IDS: new Set(parseIdList(process.env.IGNORED_TEXT_CHANNEL_IDS)),
+  IGNORED_TEXT_CHANNEL_IDS: new Set(parseIdList(rawIgnoredTextChannels)),
   IGNORED_VOICE_CHANNEL_IDS: new Set(parseIdList(process.env.IGNORED_VOICE_CHANNEL_IDS)),
   EXCLUDED_ROLE_IDS: new Set(parseIdList(rawExcludedRoles))
 };

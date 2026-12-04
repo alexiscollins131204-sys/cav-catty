@@ -7,10 +7,15 @@ module.exports = {
   name: 'messageCreate',
 
   async execute(message) {
-    // Bỏ qua bot, webhook, DM, và system message
+    // Bỏ qua bot, webhook, DM, system message và kênh không tính điểm (kể cả thread bên trong)
     if (!message.guild) return;
     if (message.author.bot || message.webhookId || message.system) return;
-    if (IGNORED_TEXT_CHANNEL_IDS.has(message.channelId)) return;
+    if (
+      IGNORED_TEXT_CHANNEL_IDS.has(message.channelId) ||
+      (message.channel?.parentId && IGNORED_TEXT_CHANNEL_IDS.has(message.channel.parentId))
+    ) {
+      return;
+    }
 
     // Thành viên có role "No Racing" không tính điểm đua
     const member = message.member || await resolveGuildMember(message.guild, message.author.id);

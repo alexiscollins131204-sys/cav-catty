@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { ChatAntiSpam } = require('../src/utils/antiSpam');
 const {
   isVoiceStateEligible,
+  isVoiceCamBonusEligible,
   consumeSessionElapsed
 } = require('../src/utils/voiceTracker');
 const {
@@ -48,7 +49,7 @@ test('ChatAntiSpam: counts at most 4 messages inside any 10s window', () => {
   assert.equal(antiSpam.checkAndRecord(g, u, t0 + 10_000).allowed, true);
 });
 
-test('Voice eligibility: blocks muted, deafened, AFK channel, and bots', () => {
+test('Voice eligibility & cam multiplier: cam+mic+deaf=0, cam+mute=x1, nocam+mic=x1, cam+mic+speaker=x2', () => {
   const baseState = {
     channelId: 'vc-1',
     mute: false,
@@ -58,10 +59,30 @@ test('Voice eligibility: blocks muted, deafened, AFK channel, and bots', () => {
     member: { user: { bot: false } }
   };
 
+  // Mở mic + mở loa (không cam) => x1
   assert.equal(isVoiceStateEligible(baseState), true);
+  assert.equal(isVoiceCamBonusEligible(baseState), false);
+
+  // Mở cam + mở mic + mở loa đầy đủ => x2
+  const fullCam = { ...baseState, selfVideo: true };
+  assert.equal(isVoiceStateEligible(fullCam), true);
+  assert.equal(isVoiceCamBonusEligible(fullCam), true);
+
+  // Mở cam + tắt mic (vẫn mở loa) => x1 (NOT x2!)
+  const camMuted = { ...baseState, mute: true, selfVideo: true };
+  assert.equal(isVoiceStateEligible(camMuted), true);
+  assert.equal(isVoiceCamBonusEligible(camMuted), false);
+
+  // Tắt mic không cam => không tính
+  assert.equal(isVoiceStateEligible({ ...baseState, mute: true, selfVideo: false }), false);
+
+  // Tắt mic + tắt loa (hoặc tắt loa dù mở cam) => không tính
+  assert.equal(isVoiceStateEligible({ ...baseState, mute: true, deaf: true }), false);
+  assert.equal(isVoiceStateEligible({ ...baseState, mute: true, deaf: true, selfVideo: true }), false);
+  assert.equal(isVoiceStateEligible({ ...baseState, deaf: true, selfVideo: true }), false);
+
+  // Rời phòng, kênh AFK, hoặc bot => không tính
   assert.equal(isVoiceStateEligible({ ...baseState, channelId: null }), false);
-  assert.equal(isVoiceStateEligible({ ...baseState, mute: true }), false);
-  assert.equal(isVoiceStateEligible({ ...baseState, deaf: true }), false);
   assert.equal(isVoiceStateEligible({ ...baseState, channelId: 'vc-afk' }), false);
   assert.equal(isVoiceStateEligible({ ...baseState, member: { user: { bot: true } } }), false);
 });
@@ -204,9 +225,14 @@ test('PostgreSQL SSL detection and parameterized SQL timeframe builder work clea
   assert.deepEqual(allSql.params, []);
 });
 
-const { EXCLUDED_ROLE_IDS } = require('../src/config/competition');
+const { EXCLUDED_ROLE_IDS, IGNORED_TEXT_CHANNEL_IDS } = require('../src/config/competition');
 const { hasExcludedRole, hasHigherRoleThanBot } = require('../src/utils/roleHelper');
 const { renderLeaderboardCard } = require('../src/utils/leaderboardImage');
+
+test('Default ignored text channels exclude bot-owo and spam-bot', () => {
+  assert.equal(IGNORED_TEXT_CHANNEL_IDS.has('1307136276658520114'), true);
+  assert.equal(IGNORED_TEXT_CHANNEL_IDS.has('1307136198929809509'), true);
+});
 
 test('No Racing role (1578425612467707956) is excluded by default across voice and role helpers', () => {
   assert.equal(EXCLUDED_ROLE_IDS.has('1578425612467707956'), true);

@@ -1,5 +1,5 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
-const { PRIZES, EXCLUDED_ROLE_IDS } = require('../../config/competition');
+const { PRIZES, EXCLUDED_ROLE_IDS, IGNORED_TEXT_CHANNEL_IDS } = require('../../config/competition');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -10,15 +10,19 @@ module.exports = {
     const excludedText = EXCLUDED_ROLE_IDS.size > 0
       ? Array.from(EXCLUDED_ROLE_IDS).map(id => `<@&${id}>`).join(', ')
       : '_Không có_';
+    const ignoredChatText = IGNORED_TEXT_CHANNEL_IDS.size > 0
+      ? Array.from(IGNORED_TEXT_CHANNEL_IDS).map(id => `<#${id}>`).join(', ')
+      : '_Không có_';
 
     const embed = new EmbedBuilder()
       .setColor(0xff99cc)
       .setTitle('📣 THỂ LỆ CUỘC THI TƯƠNG TÁC HÀNG THÁNG — CAV CATTY')
       .addFields(
         {
-          name: '💬 Hạng mục Chat (Tất cả các kênh)',
+          name: '💬 Hạng mục Chat',
           value: [
-            '• **1 tin nhắn hợp lệ = 1 điểm Chat** ở **mọi kênh text**.',
+            '• **1 tin nhắn hợp lệ = 1 điểm Chat**.',
+            `• Không tính chat tại các kênh: ${ignoredChatText}.`,
             '• Chống spam: tối đa **4 tin nhắn trong 10 giây** (tin vượt ngưỡng không cộng điểm).'
           ].join('\n'),
           inline: false
@@ -26,9 +30,10 @@ module.exports = {
         {
           name: '🎙️ Hạng mục Voice (Tất cả các kênh)',
           value: [
-            '• **1 phút** ngồi trong room (**không tắt mic, không tắt loa**) = **1 điểm Voice**.',
-            '• **Bật camera** trong room (vẫn mở mic & loa) = **x2 điểm Voice** (2 điểm/phút).',
-            '• Kênh AFK hoặc khi đang tắt mic/loa sẽ tự động tạm dừng tính điểm.'
+            '• **Mở mic + mở loa** (không cam): **x1** (`1 điểm/phút`).',
+            '• **Mở cam + tắt mic** (vẫn mở loa): **x1** (`1 điểm/phút`).',
+            '• **Mở cam + mở mic + mở loa đầy đủ**: **x2** (`2 điểm/phút`).',
+            '• **Tắt mic + tắt loa** (hoặc tắt mic không cam / kênh AFK): **không tính điểm**.'
           ].join('\n'),
           inline: false
         },

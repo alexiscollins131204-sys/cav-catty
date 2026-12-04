@@ -161,6 +161,22 @@ test('End-to-end flow: chat anti-spam, voice+cam tracking, monthly announcement,
     system: false
   });
 
+  // Messages in ignored channels (bot-owo / spam-bot) must NOT score chat points
+  await messageCreate.execute({
+    guild: { id: guildId },
+    channelId: '1307136276658520114',
+    author: { id: 'u-alice', username: 'Alice', bot: false },
+    member: { roles: { cache: new Map() } },
+    system: false
+  });
+  await messageCreate.execute({
+    guild: { id: guildId },
+    channelId: '1307136198929809509',
+    author: { id: 'u-alice', username: 'Alice', bot: false },
+    member: { roles: { cache: new Map() } },
+    system: false
+  });
+
   // Bot message must be ignored
   await messageCreate.execute({
     guild: { id: guildId },
@@ -186,7 +202,7 @@ test('End-to-end flow: chat anti-spam, voice+cam tracking, monthly announcement,
 
     fakeTime += 60_000;
 
-    // Bob mutes mic -> flushes 60s cam voice, stops counting while muted
+    // Bob mutes mic while keeping cam ON (mở cam tắt mic) -> switches to x1 for 60s
     await handleVoiceTransition({
       id: 'u-bob',
       guild: { id: guildId, afkChannelId: 'vc-afk' },
@@ -197,15 +213,28 @@ test('End-to-end flow: chat anti-spam, voice+cam tracking, monthly announcement,
       member: { user: { id: 'u-bob', username: 'Bob', bot: false } }
     });
 
+    fakeTime += 60_000;
+
+    // Bob mutes & deafens (tắt mic tắt loa) -> flushes 60s x1, stops counting
+    await handleVoiceTransition({
+      id: 'u-bob',
+      guild: { id: guildId, afkChannelId: 'vc-afk' },
+      channelId: 'vc-1',
+      mute: true,
+      deaf: true,
+      selfVideo: false,
+      member: { user: { id: 'u-bob', username: 'Bob', bot: false } }
+    });
+
     fakeTime += 120_000;
 
-    // Bob leaves while muted -> 0 additional seconds added
+    // Bob leaves while muted+deafened -> 0 additional seconds added
     await handleVoiceTransition({
       id: 'u-bob',
       guild: { id: guildId, afkChannelId: 'vc-afk' },
       channelId: null,
       mute: true,
-      deaf: false,
+      deaf: true,
       selfVideo: false,
       member: { user: { id: 'u-bob', username: 'Bob', bot: false } }
     });
@@ -220,7 +249,7 @@ test('End-to-end flow: chat anti-spam, voice+cam tracking, monthly announcement,
   assert.equal(before.standings.topChat[0].userId, 'u-alice');
   assert.equal(before.standings.topChat[0].chatPoints, 4); // 5th spam msg blocked
   assert.equal(before.standings.topVoice[0].userId, 'u-bob');
-  assert.equal(before.standings.topVoice[0].voicePoints, 2); // 1 min with cam = 2 pts
+  assert.equal(before.standings.topVoice[0].voicePoints, 3); // 1 min cam+mic (2) + 1 min cam+mute (1) = 3 pts
 
   // 3. Finalize month -> posts announcement & resets all points to 0
   const sentMessages = [];
