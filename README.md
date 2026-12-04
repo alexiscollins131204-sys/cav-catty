@@ -11,7 +11,7 @@ Bot Discord.js quản lý cuộc thi tương tác hàng tháng cho server CAV (s
   - Chỉ tính khi **không tắt mic** (`mute`) và **không tắt loa** (`deaf`), không tính kênh AFK hoặc bot.
   - **Bật camera** trong room (vẫn mở mic & loa): **x2 điểm Voice** (`2 điểm/phút`).
 - **Role miễn đua (`No Racing`):**
-  - Thành viên có role ID `1578405625048866927` (hoặc cấu hình trong `EXCLUDED_ROLE_IDS`) **không được tính điểm đua** và không xuất hiện trên bảng xếp hạng.
+  - Thành viên có role ID `1578425612467707956` (hoặc cấu hình trong `EXCLUDED_ROLE_IDS`) **không được tính điểm đua** và không xuất hiện trên bảng xếp hạng.
 - **Quyền gọi lệnh check (Anti-spam bot):**
   - Chỉ thành viên có **role cao hơn role cao nhất của bot** trong server (hoặc chủ server) mới gọi được lệnh check `/voiceleaderboard` và `/textleaderboard`.
 - **Điểm Final (chỉ tổng kết vào cuối tháng):**

@@ -9,7 +9,7 @@ function parseIdList(raw) {
     .filter(Boolean);
 }
 
-const DEFAULT_EXCLUDED_ROLE_IDS = '1578405625048866927';
+const DEFAULT_EXCLUDED_ROLE_IDS = '1578425612467707956';
 const rawExcludedRoles = process.env.EXCLUDED_ROLE_IDS !== undefined
   ? process.env.EXCLUDED_ROLE_IDS
   : DEFAULT_EXCLUDED_ROLE_IDS;

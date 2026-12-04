@@ -152,12 +152,12 @@ test('End-to-end flow: chat anti-spam, voice+cam tracking, monthly announcement,
     });
   }
 
-  // User with No Racing role (1578405625048866927) must NOT score chat points
+  // User with No Racing role (1578425612467707956) must NOT score chat points
   await messageCreate.execute({
     guild: { id: guildId },
     channelId: 'ch-chat',
     author: { id: 'u-norace', username: 'NoRaceUser', bot: false },
-    member: { roles: { cache: new Map([['1578405625048866927', { id: '1578405625048866927' }]]) } },
+    member: { roles: { cache: new Map([['1578425612467707956', { id: '1578425612467707956' }]]) } },
     system: false
   });
 

@@ -208,12 +208,12 @@ const { EXCLUDED_ROLE_IDS } = require('../src/config/competition');
 const { hasExcludedRole, hasHigherRoleThanBot } = require('../src/utils/roleHelper');
 const { renderLeaderboardCard } = require('../src/utils/leaderboardImage');
 
-test('No Racing role (1578405625048866927) is excluded by default across voice and role helpers', () => {
-  assert.equal(EXCLUDED_ROLE_IDS.has('1578405625048866927'), true);
+test('No Racing role (1578425612467707956) is excluded by default across voice and role helpers', () => {
+  assert.equal(EXCLUDED_ROLE_IDS.has('1578425612467707956'), true);
 
   const memberWithNoRacing = {
     user: { bot: false },
-    roles: { cache: new Map([['1578405625048866927', { id: '1578405625048866927' }]]) }
+    roles: { cache: new Map([['1578425612467707956', { id: '1578425612467707956' }]]) }
   };
   const normalMember = {
     user: { bot: false },
