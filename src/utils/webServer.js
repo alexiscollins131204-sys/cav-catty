@@ -5,19 +5,20 @@ function startWebServer() {
   const PORT = process.env.PORT || 3000;
 
   app.get('/', (req, res) => {
-    res.send('🤖 Statistic Bot đang hoạt động!');
+    res.send('🐱 CAV Catty Bot đang hoạt động!');
   });
 
   app.get('/ping', (req, res) => {
     res.json({
       status: 'online',
+      bot: 'CAV Catty',
       timestamp: new Date().toISOString(),
-      message: '✅ Bot Statistic đang hoạt động!'
+      message: '✅ CAV Catty đang hoạt động!'
     });
   });
 
   app.listen(PORT, () => {
-    console.log(`🌐 Web server đang chạy trên port ${PORT}`);
+    console.log(`🌐 CAV Catty web server đang chạy trên port ${PORT}`);
   });
 }
 

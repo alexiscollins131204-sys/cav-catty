@@ -1,11 +1,16 @@
 require('dotenv').config();
-const { Client, GatewayIntentBits, Collection } = require('discord.js');
+const { Client, GatewayIntentBits, Collection, ActivityType } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
-const connectDB = require('./utils/connectDB');
+const { connectDB, closeDB } = require('./utils/connectDB');
 const startWebServer = require('./utils/webServer');
 const registerCronJobs = require('./utils/cronJobs');
-const { scanActiveVoices, startVoiceSyncLoop } = require('./utils/voiceTracker');
+const { hasHigherRoleThanBot } = require('./utils/roleHelper');
+const {
+  scanActiveVoices,
+  startVoiceSyncLoop,
+  flushActiveVoiceSessions
+} = require('./utils/voiceTracker');
 
 const client = new Client({
   intents: [
@@ -17,10 +22,6 @@ const client = new Client({
 });
 
 client.commands = new Collection();
-
-// Kết nối DB & khởi tạo Web Server
-connectDB();
-startWebServer();
 
 // ─── TẢI SLASH COMMANDS KHỞI DỰNG ──────────────────────────────
 const commandsPath = path.join(__dirname, 'commands');
@@ -56,6 +57,9 @@ for (const file of eventFiles) {
   }
 }
 
+const rulesCooldowns = new Map();
+const RULES_COOLDOWN_MS = 15 * 1000;
+
 // ─── LẮNG NGHE INTERACTION TỪ SLASH COMMANDS ───────────────────
 client.on('interactionCreate', async interaction => {
   if (!interaction.isChatInputCommand()) return;
@@ -65,6 +69,33 @@ client.on('interactionCreate', async interaction => {
   if (!command) {
     console.error(`Không tìm thấy lệnh ${interaction.commandName}.`);
     return;
+  }
+
+  // /rules cho phép mọi thành viên xem thể lệ (có cooldown 15s nếu role thấp hơn bot để chống spam);
+  // các lệnh check/admin (/voiceleaderboard, /textleaderboard, /competition) bắt buộc role cao hơn bot.
+  const roleGuard = await hasHigherRoleThanBot(interaction);
+  if (!roleGuard.allowed) {
+    if (interaction.commandName === 'rules' && interaction.guild) {
+      const key = `${interaction.guild.id}:${interaction.user.id}`;
+      const now = Date.now();
+      const expiresAt = rulesCooldowns.get(key) || 0;
+      if (now < expiresAt) {
+        const waitSec = Math.ceil((expiresAt - now) / 1000);
+        await interaction.reply({
+          content: `⏳ Vui lòng đợi **${waitSec}s** trước khi gọi lại \`/rules\`.`,
+          ephemeral: true
+        });
+        return;
+      }
+      rulesCooldowns.set(key, now + RULES_COOLDOWN_MS);
+    } else {
+      const botRoleLabel = roleGuard.botRoleName ? `**@${roleGuard.botRoleName}**` : '**BOT**';
+      const message = roleGuard.reason === 'dm'
+        ? '❌ Lệnh này chỉ sử dụng được trong server Discord.'
+        : `🚫 Chỉ role có quyền cao hơn role ${botRoleLabel} của bot mới được gọi lệnh check để tránh spam!`;
+      await interaction.reply({ content: message, ephemeral: true });
+      return;
+    }
   }
 
   try {
@@ -79,19 +110,48 @@ client.on('interactionCreate', async interaction => {
   }
 });
 
-// ─── BOT SAN SÀNG HOẠT ĐỘNG ────────────────────────────────────
+// ─── BOT SẴN SÀNG HOẠT ĐỘNG ────────────────────────────────────
 client.once('ready', () => {
-  console.log(`✅ ${client.user.tag} đã đăng nhập và sẵn sàng!`);
-  
-  // Đăng ký cronjob báo ngày / tuần
-  registerCronJobs(client); 
-  
+  console.log(`✅ CAV Catty (${client.user.tag}) đã đăng nhập và sẵn sàng!`);
+
+  client.user.setPresence({
+    activities: [{ name: 'CAV Catty • /voiceleaderboard', type: ActivityType.Watching }],
+    status: 'online'
+  });
+
   // Quét ai đang ở sẵn trong Voice và nạp vào bộ đếm realtime
   scanActiveVoices(client);
-  
-  // Kích hoạt đồng bộ Voice lên MongoDB mỗi 1 phút
+
+  // Kích hoạt đồng bộ Voice lên PostgreSQL
   startVoiceSyncLoop();
+
+  // Đăng ký cronjob tổng kết cuối tháng
+  registerCronJobs(client);
 });
 
-// Đăng nhập vào Discord
-client.login(process.env.DISCORD_TOKEN);
+// ─── GRACEFUL SHUTDOWN (KHÔNG MẤT ĐIỂM VOICE KHI RESTART) ─────
+async function gracefulShutdown(signal) {
+  console.log(`\n🛑 Nhận tín hiệu ${signal}, đang lưu nốt điểm Voice trước khi tắt...`);
+  try {
+    await flushActiveVoiceSessions();
+    await closeDB();
+  } catch (err) {
+    console.error('[Shutdown Flush Error]:', err);
+  } finally {
+    process.exit(0);
+  }
+}
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+
+async function bootstrap() {
+  await connectDB();
+  startWebServer();
+  await client.login(process.env.DISCORD_TOKEN);
+}
+
+bootstrap().catch(err => {
+  console.error('❌ Khởi động bot thất bại:', err);
+  process.exit(1);
+});

@@ -1,31 +1,30 @@
 const cron = require('node-cron');
+const { TIMEZONE, ANNOUNCE_HOUR, ANNOUNCE_MINUTE } = require('../config/competition');
+const { checkAndFinalizeAllGuilds } = require('./monthlyManager');
 
 /**
- * Register all scheduled tasks.
+ * Register all scheduled tasks for CAV Catty.
+ * Checks every minute in Asia/Ho_Chi_Minh so months with 28, 29, 30, or 31 days
+ * automatically announce at the end of their exact last day (23:59) and reset points.
+ *
  * @param {import('discord.js').Client} client
  */
 function registerCronJobs(client) {
-  // ─── Midnight reset log (0:00 AM Vietnam time = 17:00 UTC) ───────────────
-  // Cronjob ở UTC, 17:00 UTC = 00:00 UTC+7
-  cron.schedule('0 17 * * *', () => {
-    console.log(`🕛 [CRON] Đã sang ngày mới (UTC+7). Dữ liệu ngày mới bắt đầu tích lũy.`);
-    // Không cần xóa dữ liệu cũ – mỗi ngày có bản ghi riêng theo date.
-    // Nếu bạn muốn trao role, thêm logic vào đây:
-    // await handleWeeklyRoleReward(client);
-  }, {
-    timezone: 'UTC'
+  // Run an immediate catch-up check on startup in case the bot was offline at month end
+  checkAndFinalizeAllGuilds(client).catch(err => {
+    console.error('[Startup Monthly Check Lỗi]:', err);
   });
 
-  // ─── Weekly summary (Monday 00:05 AM Vietnam time = Sunday 17:05 UTC) ────
-  cron.schedule('5 17 * * 0', async () => {
-    console.log('📋 [CRON] Chạy tổng kết tuần...');
-    // TODO: Tính tổng tuần qua, gửi embed vào channel thống kê
-    // Ví dụ: await postWeeklySummary(client);
+  // Check every minute
+  cron.schedule('* * * * *', async () => {
+    await checkAndFinalizeAllGuilds(client);
   }, {
-    timezone: 'UTC'
+    timezone: TIMEZONE
   });
 
-  console.log('⏰ Cron jobs đã được đăng ký!');
+  const hh = String(ANNOUNCE_HOUR).padStart(2, '0');
+  const mm = String(ANNOUNCE_MINUTE).padStart(2, '0');
+  console.log(`⏰ [CAV Catty] Đã bật lịch tự động tổng kết cuối tháng lúc ${hh}:${mm} (${TIMEZONE}).`);
 }
 
 module.exports = registerCronJobs;

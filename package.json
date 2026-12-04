@@ -1,18 +1,22 @@
 {
-  "name": "discord-statistic-bot",
-  "version": "1.0.0",
-  "description": "Discord bot tracking message count and voice duration per user per day",
+  "name": "cav-catty",
+  "version": "2.0.0",
+  "description": "CAV Catty Discord bot tracking monthly chat & voice interaction competition (PostgreSQL)",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "deploy": "node src/deploy-commands.js",
+    "test": "node --test tests/*.test.js",
+    "test:db": "node test_db.js"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "discord.js": "^14.16.1",
-    "mongoose": "^8.3.2",
+    "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "node-cron": "^3.0.3",
-    "dotenv": "^16.4.5"
+    "pg": "^8.13.1"
   },
   "engines": {
     "node": ">=18.0.0"

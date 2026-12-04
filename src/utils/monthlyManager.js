@@ -1,0 +1,277 @@
+const {
+  getCompetitionStatsByCycle,
+  saveMonthlyResult
+} = require('../db/statsRepo');
+const {
+  ANNOUNCE_CHANNEL_ID,
+  ANNOUNCE_HOUR,
+  ANNOUNCE_MINUTE,
+  PRIZES
+} = require('../config/competition');
+const {
+  getNowParts,
+  getCurrentMonthKeyVN,
+  getNextMonthKey,
+  getNextMonthNumber,
+  getMonthNumberFromKey
+} = require('./dateHelper');
+const { calculateCompetitionStandings, buildMonthlyAnnouncement } = require('./scoring');
+const { getOrInitGuildState, updateGuildState } = require('./guildStateService');
+const { filterExcludedRoleEntries } = require('./roleHelper');
+const {
+  flushActiveVoiceSessions,
+  resetActiveVoiceTimers,
+  getLiveUnsavedVoiceMap
+} = require('./voiceTracker');
+
+// Prevent concurrent finalization of the same guild
+const finalizingGuilds = new Set();
+
+/**
+ * Fetch active competition stats for a guild, optionally merging live unsaved voice seconds
+ * and filtering out members who currently hold an excluded ("No Racing") role.
+ */
+async function getCompetitionStandings(
+  guildId,
+  { includeLiveVoice = true, client = null, forceRoleRefresh = false } = {}
+) {
+  const state = await getOrInitGuildState(guildId);
+  const rows = await getCompetitionStatsByCycle(guildId, state.activeCycleId);
+
+  const mergedMap = new Map();
+  for (const row of rows) {
+    mergedMap.set(row.userId, { ...row });
+  }
+
+  if (includeLiveVoice) {
+    const liveMap = getLiveUnsavedVoiceMap(guildId);
+    for (const [userId, live] of liveMap.entries()) {
+      const existing = mergedMap.get(userId);
+      if (existing) {
+        existing.voiceDuration += live.voiceSeconds;
+        existing.voiceCamDuration += live.camSeconds;
+      } else {
+        mergedMap.set(userId, {
+          userId,
+          username: live.username,
+          messageCount: 0,
+          voiceDuration: live.voiceSeconds,
+          voiceCamDuration: live.camSeconds
+        });
+      }
+    }
+  }
+
+  let entries = Array.from(mergedMap.values());
+  const guild = client?.guilds?.cache?.get(guildId) || null;
+  if (guild) {
+    entries = await filterExcludedRoleEntries(guild, entries, {
+      forceRefresh: forceRoleRefresh
+    });
+  }
+
+  const standings = calculateCompetitionStandings(entries);
+  return { state, standings };
+}
+
+/**
+ * Generate a preview announcement string for the current active month without resetting points.
+ */
+async function buildPreviewAnnouncement(guildId, client = null) {
+  const { state, standings } = await getCompetitionStandings(guildId, {
+    includeLiveVoice: true,
+    client,
+    forceRoleRefresh: true
+  });
+  const monthNumber = getMonthNumberFromKey(state.activeMonth);
+  const nextMonthNumber = getNextMonthNumber(monthNumber);
+
+  const announcementText = buildMonthlyAnnouncement({
+    monthNumber,
+    nextMonthNumber,
+    topFinal: standings.topFinal,
+    prizes: PRIZES
+  });
+
+  return { state, standings, announcementText };
+}
+
+/**
+ * Resolve the target announcement channel for a guild.
+ */
+async function resolveAnnouncementChannel(client, guildId, overrideChannelId = null) {
+  const state = await getOrInitGuildState(guildId);
+  const targetChannelId = overrideChannelId || state.announceChannelId || ANNOUNCE_CHANNEL_ID;
+  if (!targetChannelId) return null;
+
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild) return null;
+
+  let channel = guild.channels.cache.get(targetChannelId);
+  if (!channel) {
+    try {
+      channel = await guild.channels.fetch(targetChannelId);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!channel || !channel.isTextBased()) return null;
+  return channel;
+}
+
+/**
+ * Finalize the active monthly competition, post the announcement, archive results, and reset points.
+ */
+async function finalizeAndResetMonth(client, guildId, options = {}) {
+  const { channelId = null, rollToNextMonth = true } = options;
+
+  if (finalizingGuilds.has(guildId)) {
+    return { ok: false, reason: 'already_finalizing' };
+  }
+
+  finalizingGuilds.add(guildId);
+  try {
+    // 1. Flush all active voice sessions so every last second counts
+    await flushActiveVoiceSessions(guildId);
+
+    const state = await getOrInitGuildState(guildId);
+
+    // Prevent duplicate scheduled rollover for the same month
+    if (rollToNextMonth && state.lastAnnouncedMonth === state.activeMonth) {
+      return { ok: false, reason: 'already_announced' };
+    }
+
+    // 2. Resolve destination channel before resetting any points
+    const channel = await resolveAnnouncementChannel(client, guildId, channelId);
+    if (!channel) {
+      return { ok: false, reason: 'missing_channel' };
+    }
+
+    // 3. Calculate final standings for the active cycle (excluding No Racing members)
+    const { standings } = await getCompetitionStandings(guildId, {
+      includeLiveVoice: false,
+      client,
+      forceRoleRefresh: true
+    });
+    const monthNumber = getMonthNumberFromKey(state.activeMonth);
+    const nextMonthNumber = getNextMonthNumber(monthNumber);
+
+    const announcementText = buildMonthlyAnnouncement({
+      monthNumber,
+      nextMonthNumber,
+      topFinal: standings.topFinal,
+      prizes: PRIZES
+    });
+
+    // 4. Send the announcement to Discord (with @everyone + user mentions enabled)
+    await channel.send({
+      content: announcementText,
+      allowedMentions: { parse: ['everyone', 'users'] }
+    });
+
+    // 5. Save snapshot to monthly_results
+    await saveMonthlyResult({
+      guildId,
+      cycleId: state.activeCycleId,
+      monthKey: state.activeMonth,
+      topVoice: standings.topVoice,
+      topChat: standings.topChat,
+      topFinal: standings.topFinal,
+      announcementText
+    });
+
+    // 6. Advance cycleId & activeMonth -> immediately resets all competition points to 0
+    const currentCalendarMonth = getCurrentMonthKeyVN();
+    let nextActiveMonth = state.activeMonth;
+    let nextCycleId = state.activeCycleId;
+
+    if (rollToNextMonth) {
+      const rolledMonth = getNextMonthKey(state.activeMonth);
+      nextActiveMonth = rolledMonth < currentCalendarMonth ? currentCalendarMonth : rolledMonth;
+      nextCycleId = nextActiveMonth;
+    } else {
+      nextActiveMonth = currentCalendarMonth;
+      nextCycleId = `${currentCalendarMonth}#${Date.now()}`;
+    }
+
+    const updatedState = await updateGuildState(guildId, {
+      activeMonth: nextActiveMonth,
+      activeCycleId: nextCycleId,
+      lastAnnouncedMonth: rollToNextMonth ? state.activeMonth : state.lastAnnouncedMonth
+    });
+
+    // 7. Reset in-memory voice timers so ongoing voice users start from 0 in the new cycle
+    resetActiveVoiceTimers(guildId);
+
+    console.log(`🎉 [CAV Catty] Đã chốt bảng xếp hạng tháng ${monthNumber} cho guild ${guildId} và reset sang cycle ${updatedState.activeCycleId}!`);
+
+    return {
+      ok: true,
+      monthNumber,
+      nextMonthNumber,
+      channelId: channel.id,
+      topFinal: standings.topFinal,
+      newCycleId: updatedState.activeCycleId
+    };
+  } finally {
+    finalizingGuilds.delete(guildId);
+  }
+}
+
+/**
+ * Check whether the current VN timestamp is at or past the end-of-month announcement trigger,
+ * or whether the calendar month rolled over while the bot was offline.
+ */
+function shouldTriggerMonthlyFinalize(state, nowParts, announceHour = ANNOUNCE_HOUR, announceMinute = ANNOUNCE_MINUTE) {
+  if (!state || !state.activeMonth) return false;
+  if (state.lastAnnouncedMonth === state.activeMonth) return false;
+
+  // Catch-up: calendar month already moved past state.activeMonth (e.g. bot was offline at 23:59)
+  if (nowParts.monthKey > state.activeMonth) {
+    return true;
+  }
+
+  // Exact end of the last day of the month (day 28/29/30/31 depending on month)
+  if (
+    nowParts.monthKey === state.activeMonth &&
+    nowParts.day === nowParts.lastDayOfMonth &&
+    (nowParts.hour > announceHour || (nowParts.hour === announceHour && nowParts.minute >= announceMinute))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Check all guilds and trigger end-of-month announcement & reset when due.
+ */
+async function checkAndFinalizeAllGuilds(client) {
+  const nowParts = getNowParts();
+
+  for (const guild of client.guilds.cache.values()) {
+    try {
+      const state = await getOrInitGuildState(guild.id);
+      if (shouldTriggerMonthlyFinalize(state, nowParts)) {
+        const res = await finalizeAndResetMonth(client, guild.id, { rollToNextMonth: true });
+        if (!res.ok && res.reason === 'missing_channel') {
+          console.warn(
+            `⚠️ [CAV Catty] Đã đến cuối tháng ${state.activeMonth} ở server "${guild.name}" (${guild.id}) ` +
+            'nhưng chưa cấu hình ANNOUNCE_CHANNEL_ID hoặc /competition set-channel!'
+          );
+        }
+      }
+    } catch (err) {
+      console.error(`[checkAndFinalizeAllGuilds] Lỗi guild ${guild.id}:`, err);
+    }
+  }
+}
+
+module.exports = {
+  getCompetitionStandings,
+  buildPreviewAnnouncement,
+  finalizeAndResetMonth,
+  shouldTriggerMonthlyFinalize,
+  checkAndFinalizeAllGuilds
+};
