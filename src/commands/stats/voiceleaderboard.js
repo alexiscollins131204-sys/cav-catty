@@ -10,7 +10,19 @@ const {
   buildCardRows
 } = require('../../utils/leaderboardImage');
 
+function formatVoiceLeaderboardCell(entry) {
+  const totalSeconds = Math.max(0, Number(entry.voiceDuration || 0));
+  const camSeconds = Math.min(totalSeconds, Math.max(0, Number(entry.voiceCamDuration || 0)));
+  const normalSeconds = Math.max(0, totalSeconds - camSeconds);
+
+  return {
+    valueText: `Tổng: ${formatCompactHoursMinutes(totalSeconds)}`,
+    subValueText: `Không cam: ${formatCompactHoursMinutes(normalSeconds)} • On cam: ${formatCompactHoursMinutes(camSeconds)}`
+  };
+}
+
 module.exports = {
+  formatVoiceLeaderboardCell,
   data: new SlashCommandBuilder()
     .setName('voiceleaderboard')
     .setDescription('Xem bảng xếp hạng Voice Active Top 10 (dạng ảnh).')
@@ -102,7 +114,7 @@ module.exports = {
     const rows = await buildCardRows(
       interaction,
       topEntries,
-      entry => `${formatCompactHoursMinutes(entry.voiceDuration)} • ${entry.voicePoints}đ`,
+      formatVoiceLeaderboardCell,
       resolveGuildMember
     );
 

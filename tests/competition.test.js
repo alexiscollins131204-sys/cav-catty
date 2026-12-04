@@ -260,15 +260,36 @@ test('hasHigherRoleThanBot enforces strictly higher role position than bot role'
 });
 
 test('renderLeaderboardCard produces valid PNG buffers for Voice Active and Chat cards', async () => {
+  const { formatVoiceLeaderboardCell } = require('../src/commands/stats/voiceleaderboard');
+  const formatted = formatVoiceLeaderboardCell({
+    voiceDuration: 39 * 60,
+    voiceCamDuration: 36 * 60
+  });
+  assert.deepEqual(formatted, {
+    valueText: 'Tổng: 39m',
+    subValueText: 'Không cam: 3m • On cam: 36m'
+  });
+
   const voicePng = await renderLeaderboardCard({
     title: 'BẢNG XẾP HẠNG VOICE ACTIVE',
     subtitle: 'Top 10 thành viên đàm thoại siêng năng nhất',
     valueColor: '#5b7bf9',
     rows: [
-      { username: 'haetokarin', avatarUrl: null, valueText: '52h 14m • 3134đ' },
-      { username: 'kuma6127', avatarUrl: null, valueText: '42h 27m • 2547đ' },
-      { username: '0936086036', avatarUrl: null, valueText: '40h 33m • 2433đ' },
-      { username: 'rozielbaby.', avatarUrl: null, valueText: '33h 53m • 2033đ' }
+      {
+        username: 'haetokarin',
+        avatarUrl: null,
+        ...formatVoiceLeaderboardCell({ voiceDuration: 54 * 3600 + 52 * 60, voiceCamDuration: 34 * 60 })
+      },
+      {
+        username: 'clarkering_1711',
+        avatarUrl: null,
+        ...formatVoiceLeaderboardCell({ voiceDuration: 31 * 3600 + 55 * 60, voiceCamDuration: 0 })
+      },
+      {
+        username: 'thientoxic',
+        avatarUrl: null,
+        ...formatted
+      }
     ]
   });
 
@@ -288,10 +309,10 @@ const { computeCheckUserStats } = require('../src/commands/stats/checkuser');
 
 test('computeCheckUserStats hides points as 0 when No Racing is assigned and restores 300p when removed', () => {
   const standings = calculateCompetitionStandings([
-    { userId: 'u-300', username: 'UserA', messageCount: 50, voiceDuration: 18_000, voiceCamDuration: 0 }
+    { userId: 'u-300', username: 'UserA', messageCount: 50, voiceDuration: 18_000, voiceCamDuration: 3_600 }
   ]);
 
-  // Normal state: shows 50 chat pts & 300m (300 voice pts)
+  // Normal state: shows 50 chat pts & 300m total (240m normal + 60m cam)
   const visible = computeCheckUserStats({
     targetUserId: 'u-300',
     timeframe: 'month',
@@ -301,7 +322,9 @@ test('computeCheckUserStats hides points as 0 when No Racing is assigned and res
   assert.equal(visible.isExcluded, false);
   assert.equal(visible.chatPoints, 50);
   assert.equal(visible.voiceDuration, 18_000);
-  assert.equal(visible.voicePoints, 300);
+  assert.equal(visible.voiceNormalDuration, 14_400);
+  assert.equal(visible.voiceCamDuration, 3_600);
+  assert.equal(visible.voicePoints, 360);
 
   // Assigned No Racing -> temporarily shows 0 across chat & voice
   const paused = computeCheckUserStats({
@@ -313,15 +336,19 @@ test('computeCheckUserStats hides points as 0 when No Racing is assigned and res
   assert.equal(paused.isExcluded, true);
   assert.equal(paused.chatPoints, 0);
   assert.equal(paused.voiceDuration, 0);
+  assert.equal(paused.voiceNormalDuration, 0);
+  assert.equal(paused.voiceCamDuration, 0);
   assert.equal(paused.voicePoints, 0);
 
-  // Removed No Racing -> restored to 300 voice pts & 50 chat pts
+  // Removed No Racing -> restored to 300m total & 50 chat pts
   const restored = computeCheckUserStats({
     targetUserId: 'u-300',
     timeframe: 'month',
     isExcluded: false,
     standings
   });
-  assert.equal(restored.voicePoints, 300);
+  assert.equal(restored.voiceDuration, 18_000);
+  assert.equal(restored.voiceNormalDuration, 14_400);
+  assert.equal(restored.voiceCamDuration, 3_600);
   assert.equal(restored.chatPoints, 50);
 });

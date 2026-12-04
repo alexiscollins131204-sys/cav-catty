@@ -157,10 +157,11 @@ async function renderLeaderboardCard({
   ensureFonts();
 
   const items = rows.slice(0, 10);
-  const width = 580;
+  const hasSubValues = items.some(item => Boolean(item.subValueText));
+  const width = hasSubValues ? 620 : 580;
   const paddingX = 28;
   const headerHeight = 112;
-  const rowHeight = 56;
+  const rowHeight = hasSubValues ? 62 : 56;
   const rowGap = 10;
   const bottomPadding = 26;
 
@@ -249,19 +250,36 @@ async function renderLeaderboardCard({
     const avatarCenterX = afterRankX + avatarRadius + 4;
     drawAvatar(ctx, avatars[index], item.username, avatarCenterX, centerY, avatarRadius);
 
-    // Right metric value
-    ctx.font = `700 15px ${FONT_STACK}`;
+    // Right metric value (supports optional second sub-line for Normal / On-Cam breakdown)
+    const valueX = paddingX + rowWidth - 18;
+    const valueText = item.valueText || '';
+    const subValueText = item.subValueText || '';
+
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = valueColor;
-    const valueText = item.valueText || '';
-    const valueWidth = ctx.measureText(valueText).width;
-    const valueX = paddingX + rowWidth - 18;
-    ctx.fillText(valueText, valueX, centerY + 0.5);
+
+    ctx.font = `700 15px ${FONT_STACK}`;
+    const primaryWidth = ctx.measureText(valueText).width;
+    let subWidth = 0;
+
+    if (subValueText) {
+      ctx.fillStyle = valueColor;
+      ctx.fillText(valueText, valueX, centerY - 9);
+
+      ctx.font = `500 12px ${FONT_STACK}`;
+      ctx.fillStyle = '#94a3b8';
+      subWidth = ctx.measureText(subValueText).width;
+      ctx.fillText(subValueText, valueX, centerY + 11);
+    } else {
+      ctx.fillStyle = valueColor;
+      ctx.fillText(valueText, valueX, centerY + 0.5);
+    }
+
+    const metricWidth = Math.max(primaryWidth, subWidth);
 
     // Username (truncated cleanly before metric)
     const nameX = avatarCenterX + avatarRadius + 14;
-    const maxNameWidth = Math.max(60, valueX - valueWidth - 16 - nameX);
+    const maxNameWidth = Math.max(60, valueX - metricWidth - 16 - nameX);
     ctx.font = `700 15px ${FONT_STACK}`;
     ctx.textAlign = 'left';
     ctx.fillStyle = '#f1f5f9';
@@ -280,10 +298,14 @@ async function buildCardRows(interaction, entries, valueFormatter, resolveGuildM
     entries.slice(0, 10).map(async entry => {
       const member = await resolveGuildMember(interaction.guild, entry.userId);
       const user = member?.user || (await interaction.client.users.fetch(entry.userId).catch(() => null));
+      const formatted = valueFormatter(entry);
+      const valueText = typeof formatted === 'string' ? formatted : (formatted?.valueText || '');
+      const subValueText = typeof formatted === 'object' ? (formatted?.subValueText || '') : '';
       return {
         username: user?.username || entry.username || 'Unknown',
         avatarUrl: user ? user.displayAvatarURL({ extension: 'png', size: 128 }) : null,
-        valueText: valueFormatter(entry)
+        valueText,
+        subValueText
       };
     })
   );

@@ -18,6 +18,7 @@ function computeCheckUserStats({
       isExcluded: true,
       chatPoints: 0,
       voiceDuration: 0,
+      voiceNormalDuration: 0,
       voiceCamDuration: 0,
       effectiveVoiceSeconds: 0,
       voicePoints: 0,
@@ -39,12 +40,15 @@ function computeCheckUserStats({
 
     const finalChatPoints = topChatEntry ? topChatEntry.finalPoints : 0;
     const finalVoicePoints = topVoiceEntry ? topVoiceEntry.finalPoints : 0;
+    const voiceDuration = voiceEntry ? voiceEntry.voiceDuration : 0;
+    const voiceCamDuration = Math.min(voiceDuration, voiceEntry ? voiceEntry.voiceCamDuration : 0);
 
     return {
       isExcluded: false,
       chatPoints: chatEntry ? chatEntry.chatPoints : 0,
-      voiceDuration: voiceEntry ? voiceEntry.voiceDuration : 0,
-      voiceCamDuration: voiceEntry ? voiceEntry.voiceCamDuration : 0,
+      voiceDuration,
+      voiceNormalDuration: Math.max(0, voiceDuration - voiceCamDuration),
+      voiceCamDuration,
       effectiveVoiceSeconds: voiceEntry ? voiceEntry.effectiveVoiceSeconds : 0,
       voicePoints: voiceEntry ? voiceEntry.voicePoints : 0,
       chatRank: chatIdx >= 0 ? chatIdx + 1 : null,
@@ -57,13 +61,15 @@ function computeCheckUserStats({
 
   const totalMessages = dailyAggregate?.totalMessages || 0;
   const voiceDuration = (dailyAggregate?.totalVoice || 0) + (liveVoice?.voiceSeconds || 0);
-  const voiceCamDuration = (dailyAggregate?.totalCam || 0) + (liveVoice?.camSeconds || 0);
+  const rawCamDuration = (dailyAggregate?.totalCam || 0) + (liveVoice?.camSeconds || 0);
+  const voiceCamDuration = Math.min(voiceDuration, Math.max(0, rawCamDuration));
   const effectiveVoiceSeconds = voiceDuration + voiceCamDuration;
 
   return {
     isExcluded: false,
     chatPoints: totalMessages,
     voiceDuration,
+    voiceNormalDuration: Math.max(0, voiceDuration - voiceCamDuration),
     voiceCamDuration,
     effectiveVoiceSeconds,
     voicePoints: Math.floor(effectiveVoiceSeconds / 60),
@@ -153,9 +159,6 @@ module.exports = {
     const displayName = member?.displayName || targetUser.globalName || targetUser.username;
     const chatRankText = stats.chatRank ? ` • Hạng **#${stats.chatRank}**` : '';
     const voiceRankText = stats.voiceRank ? ` • Hạng **#${stats.voiceRank}**` : '';
-    const camNote = stats.voiceCamDuration > 0
-      ? `\n📸 Bật Cam (x2): **${formatDuration(stats.voiceCamDuration)}**`
-      : '';
 
     const embed = new EmbedBuilder()
       .setColor(stats.isExcluded ? 0x99aab5 : 0x5865f2)
@@ -171,8 +174,12 @@ module.exports = {
           inline: true
         },
         {
-          name: '🎙️ Điểm Voice',
-          value: `**${formatDuration(stats.voiceDuration)}** (**${stats.voicePoints}đ**)${voiceRankText}${camNote}`,
+          name: '🎙️ Thời gian Voice',
+          value: [
+            `⏱️ Tổng cộng: **${formatDuration(stats.voiceDuration)}**${voiceRankText}`,
+            `🪑 Bình thường (không cam): **${formatDuration(stats.voiceNormalDuration)}**`,
+            `📸 On cam: **${formatDuration(stats.voiceCamDuration)}**`
+          ].join('\n'),
           inline: true
         }
       )
