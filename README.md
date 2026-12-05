@@ -15,7 +15,8 @@ Bot Discord.js quản lý cuộc thi tương tác hàng tháng cho server CAV (s
 - **Role miễn đua (`No Racing`):**
   - Thành viên có role ID `1578425612467707956` (hoặc cấu hình trong `EXCLUDED_ROLE_IDS`) sẽ tạm đóng băng và **ẩn điểm Chat/Voice về `0`** trên mọi bảng xếp hạng và `/checkuser`; điểm đã tích trước đó được giữ nguyên trong DB và tự hiện lại khi gỡ role.
 - **Quyền gọi lệnh check (Anti-spam bot):**
-  - Chỉ thành viên có **role cao hơn role cao nhất của bot** trong server (hoặc chủ server) mới gọi được lệnh check `/voiceleaderboard`, `/textleaderboard`, `/checkuser`.
+  - Role `1252662774174318696` (`Moderator`) được gọi riêng `/voiceleaderboard` và `/textleaderboard`.
+  - Thành viên có **role cao hơn role cao nhất của bot** (hoặc chủ server) mới gọi được `/checkuser` và các lệnh quản trị.
 - **Điểm Final (chỉ tổng kết vào cuối tháng):**
   - **Hạng mục Chat:** 🥇 Top 1: `5 điểm` | 🥈 Top 2: `3 điểm` | 🥉 Top 3: `1 điểm`
   - **Hạng mục Voice:** 🥇 Top 1: `5 điểm` | 🥈 Top 2: `3 điểm` | 🥉 Top 3: `1 điểm`

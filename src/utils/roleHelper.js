@@ -1,4 +1,31 @@
-const { EXCLUDED_ROLE_IDS } = require('../config/competition');
+const { EXCLUDED_ROLE_IDS, LEADERBOARD_ALLOWED_ROLE_IDS } = require('../config/competition');
+
+const LEADERBOARD_ONLY_COMMANDS = new Set(['textleaderboard', 'voiceleaderboard']);
+
+/**
+ * Check whether a GuildMember (or member-like object) holds any role in `roleIds`.
+ *
+ * @param {import('discord.js').GuildMember | { roles?: any } | null | undefined} member
+ * @param {Set<string>} roleIds
+ */
+function hasAnyRole(member, roleIds) {
+  if (!member || !roleIds || roleIds.size === 0) return false;
+
+  const cache = member.roles?.cache;
+  if (cache && typeof cache.has === 'function') {
+    for (const roleId of roleIds) {
+      if (cache.has(roleId)) return true;
+    }
+    return false;
+  }
+
+  const rawRoles = Array.isArray(member.roles) ? member.roles : member._roles;
+  if (Array.isArray(rawRoles)) {
+    return rawRoles.some(roleId => roleIds.has(roleId));
+  }
+
+  return false;
+}
 
 /**
  * Check whether a GuildMember (or member-like object) holds any excluded ("No Racing") role.
@@ -7,22 +34,7 @@ const { EXCLUDED_ROLE_IDS } = require('../config/competition');
  * @param {Set<string>} [excludedRoleIds=EXCLUDED_ROLE_IDS]
  */
 function hasExcludedRole(member, excludedRoleIds = EXCLUDED_ROLE_IDS) {
-  if (!member || !excludedRoleIds || excludedRoleIds.size === 0) return false;
-
-  const cache = member.roles?.cache;
-  if (cache && typeof cache.has === 'function') {
-    for (const roleId of excludedRoleIds) {
-      if (cache.has(roleId)) return true;
-    }
-    return false;
-  }
-
-  const rawRoles = Array.isArray(member.roles) ? member.roles : member._roles;
-  if (Array.isArray(rawRoles)) {
-    return rawRoles.some(roleId => excludedRoleIds.has(roleId));
-  }
-
-  return false;
+  return hasAnyRole(member, excludedRoleIds);
 }
 
 /**
@@ -126,9 +138,46 @@ async function hasHigherRoleThanBot(interaction) {
   };
 }
 
+/**
+ * Determine command access:
+ * - Guild owner or role strictly higher than bot's highest role: all commands allowed.
+ * - Members holding a role in `leaderboardRoleIds`: allowed ONLY for /textleaderboard and /voiceleaderboard.
+ *
+ * @param {import('discord.js').ChatInputCommandInteraction} interaction
+ * @param {{ leaderboardRoleIds?: Set<string> }} [options]
+ */
+async function checkCommandAccess(
+  interaction,
+  { leaderboardRoleIds = LEADERBOARD_ALLOWED_ROLE_IDS } = {}
+) {
+  const roleGuard = await hasHigherRoleThanBot(interaction);
+  if (roleGuard.allowed) {
+    return { allowed: true, reason: 'higher_role' };
+  }
+
+  if (
+    interaction?.guild &&
+    LEADERBOARD_ONLY_COMMANDS.has(interaction.commandName) &&
+    leaderboardRoleIds?.size > 0
+  ) {
+    const callerMember =
+      (interaction.member?.roles ? interaction.member : null) ||
+      (await resolveGuildMember(interaction.guild, interaction.user?.id, { force: true }));
+
+    if (hasAnyRole(callerMember, leaderboardRoleIds)) {
+      return { allowed: true, reason: 'leaderboard_role' };
+    }
+  }
+
+  return roleGuard;
+}
+
 module.exports = {
+  LEADERBOARD_ONLY_COMMANDS,
+  hasAnyRole,
   hasExcludedRole,
   resolveGuildMember,
   filterExcludedRoleEntries,
-  hasHigherRoleThanBot
+  hasHigherRoleThanBot,
+  checkCommandAccess
 };

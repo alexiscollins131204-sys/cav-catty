@@ -225,8 +225,8 @@ test('PostgreSQL SSL detection and parameterized SQL timeframe builder work clea
   assert.deepEqual(allSql.params, []);
 });
 
-const { EXCLUDED_ROLE_IDS, IGNORED_TEXT_CHANNEL_IDS } = require('../src/config/competition');
-const { hasExcludedRole, hasHigherRoleThanBot } = require('../src/utils/roleHelper');
+const { EXCLUDED_ROLE_IDS, IGNORED_TEXT_CHANNEL_IDS, LEADERBOARD_ALLOWED_ROLE_IDS } = require('../src/config/competition');
+const { hasExcludedRole, hasHigherRoleThanBot, checkCommandAccess } = require('../src/utils/roleHelper');
 const { renderLeaderboardCard } = require('../src/utils/leaderboardImage');
 
 test('Default ignored text channels exclude bot-owo and spam-bot', () => {
@@ -283,6 +283,43 @@ test('hasHigherRoleThanBot enforces strictly higher role position than bot role'
     (await hasHigherRoleThanBot(makeInteraction({ userId: 'owner-1', ownerId: 'owner-1', callerPos: 1, botPos: 50 }))).allowed,
     true
   );
+});
+
+test('checkCommandAccess allows role 1252662774174318696 ONLY for /textleaderboard and /voiceleaderboard', async () => {
+  assert.equal(LEADERBOARD_ALLOWED_ROLE_IDS.has('1252662774174318696'), true);
+
+  const makeModInteraction = ({ commandName, hasModRole = true, callerPos = 3, botPos = 50 }) => ({
+    commandName,
+    user: { id: 'u-mod' },
+    guild: {
+      ownerId: 'owner-1',
+      members: {
+        me: { roles: { highest: { id: 'bot-role', name: 'CAV Catty', position: botPos } } }
+      }
+    },
+    member: {
+      roles: {
+        highest: { id: 'user-role', name: 'Moderator', position: callerPos },
+        cache: new Map(hasModRole ? [['1252662774174318696', { id: '1252662774174318696' }]] : [])
+      }
+    }
+  });
+
+  // Moderator lower than bot role -> ALLOWED for /textleaderboard and /voiceleaderboard
+  assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'textleaderboard' }))).allowed, true);
+  assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'voiceleaderboard' }))).allowed, true);
+
+  // Moderator lower than bot role -> BLOCKED for /checkuser, /competition, /resetall
+  assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'checkuser' }))).allowed, false);
+  assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'competition' }))).allowed, false);
+  assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'resetall' }))).allowed, false);
+
+  // Regular member without Moderator role -> BLOCKED for /textleaderboard and /voiceleaderboard
+  assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'textleaderboard', hasModRole: false }))).allowed, false);
+  assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'voiceleaderboard', hasModRole: false }))).allowed, false);
+
+  // User higher than bot role -> ALLOWED for all commands including /checkuser
+  assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'checkuser', hasModRole: false, callerPos: 60 }))).allowed, true);
 });
 
 test('renderLeaderboardCard produces valid PNG buffers for Voice Active and Chat cards', async () => {

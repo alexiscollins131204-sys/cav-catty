@@ -1,5 +1,5 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
-const { PRIZES, EXCLUDED_ROLE_IDS, IGNORED_TEXT_CHANNEL_IDS } = require('../../config/competition');
+const { PRIZES, EXCLUDED_ROLE_IDS, IGNORED_TEXT_CHANNEL_IDS, LEADERBOARD_ALLOWED_ROLE_IDS } = require('../../config/competition');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -10,6 +10,9 @@ module.exports = {
     const excludedText = EXCLUDED_ROLE_IDS.size > 0
       ? Array.from(EXCLUDED_ROLE_IDS).map(id => `<@&${id}>`).join(', ')
       : '_Không có_';
+    const leaderboardRoleText = LEADERBOARD_ALLOWED_ROLE_IDS.size > 0
+      ? Array.from(LEADERBOARD_ALLOWED_ROLE_IDS).map(id => `<@&${id}>`).join(', ')
+      : null;
     const ignoredChatText = IGNORED_TEXT_CHANNEL_IDS.size > 0
       ? Array.from(IGNORED_TEXT_CHANNEL_IDS).map(id => `<#${id}>`).join(', ')
       : '_Không có_';
@@ -59,7 +62,9 @@ module.exports = {
           name: '🚫 Role miễn đua & Lệnh kiểm tra',
           value: [
             `• Thành viên có role ${excludedText} (**No Racing**) sẽ tạm đóng băng và ẩn điểm về **0** (gỡ role ra sẽ khôi phục lại điểm cũ).`,
-            '• Chỉ role **cao hơn role của bot** mới dùng được `/voiceleaderboard`, `/textleaderboard`, `/checkuser` để tránh spam.'
+            leaderboardRoleText
+              ? `• Role ${leaderboardRoleText} được xem \`/voiceleaderboard\` & \`/textleaderboard\`; các lệnh còn lại (\`/checkuser\`, quản trị) cần role **cao hơn role của bot**.`
+              : '• Chỉ role **cao hơn role của bot** mới dùng được `/voiceleaderboard`, `/textleaderboard`, `/checkuser` để tránh spam.'
           ].join('\n'),
           inline: false
         },

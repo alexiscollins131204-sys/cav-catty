@@ -5,7 +5,7 @@ const path = require('path');
 const { connectDB, closeDB } = require('./utils/connectDB');
 const startWebServer = require('./utils/webServer');
 const registerCronJobs = require('./utils/cronJobs');
-const { hasHigherRoleThanBot } = require('./utils/roleHelper');
+const { checkCommandAccess } = require('./utils/roleHelper');
 const {
   scanActiveVoices,
   startVoiceSyncLoop,
@@ -72,9 +72,10 @@ client.on('interactionCreate', async interaction => {
   }
 
   // /rules cho phép mọi thành viên xem thể lệ (có cooldown 15s nếu role thấp hơn bot để chống spam);
-  // các lệnh check/admin (/voiceleaderboard, /textleaderboard, /competition) bắt buộc role cao hơn bot.
-  const roleGuard = await hasHigherRoleThanBot(interaction);
-  if (!roleGuard.allowed) {
+  // role được cấp phép riêng (LEADERBOARD_ALLOWED_ROLE_IDS) chỉ được dùng /textleaderboard và /voiceleaderboard;
+  // các lệnh còn lại (/checkuser, /competition, /resetall) bắt buộc role cao hơn bot.
+  const access = await checkCommandAccess(interaction);
+  if (!access.allowed) {
     if (interaction.commandName === 'rules' && interaction.guild) {
       const key = `${interaction.guild.id}:${interaction.user.id}`;
       const now = Date.now();
@@ -89,10 +90,10 @@ client.on('interactionCreate', async interaction => {
       }
       rulesCooldowns.set(key, now + RULES_COOLDOWN_MS);
     } else {
-      const botRoleLabel = roleGuard.botRoleName ? `**@${roleGuard.botRoleName}**` : '**BOT**';
-      const message = roleGuard.reason === 'dm'
+      const botRoleLabel = access.botRoleName ? `**@${access.botRoleName}**` : '**BOT**';
+      const message = access.reason === 'dm'
         ? '❌ Lệnh này chỉ sử dụng được trong server Discord.'
-        : `🚫 Chỉ role có quyền cao hơn role ${botRoleLabel} của bot mới được gọi lệnh check để tránh spam!`;
+        : `🚫 Bạn cần role cao hơn ${botRoleLabel} (hoặc role được cấp phép cho leaderboard) mới gọi được lệnh này!`;
       await interaction.reply({ content: message, ephemeral: true });
       return;
     }
