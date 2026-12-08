@@ -1,4 +1,7 @@
 require('dotenv').config();
+const dns = require('node:dns');
+dns.setDefaultResultOrder('ipv4first');
+
 const { Client, GatewayIntentBits, Collection, ActivityType } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
@@ -143,6 +146,21 @@ client.rest.on('rateLimited', info => {
   console.warn(`⏳ [Discord REST RateLimit] ${lastDiscordError}`);
 });
 
+client.rest.on('response', (req, res) => {
+  if (res && res.status >= 400) {
+    const retryAfter = res.headers?.get?.('retry-after');
+    const cfRay = res.headers?.get?.('cf-ray');
+    lastDiscordError = `REST HTTP ${res.status} on ${req.method} ${req.path}${retryAfter ? ` (Retry-After: ${retryAfter}s)` : ''}${cfRay ? ` [cf-ray: ${cfRay}]` : ''}`;
+    console.warn(`⚠️ [Discord REST Error] ${lastDiscordError}`);
+  }
+});
+
+client.rest.on('restDebug', info => {
+  if (/429|rate.?limit|retry|timeout|error|waiting/i.test(info) && !/token/i.test(info)) {
+    console.warn(`[Discord REST Debug] ${info}`);
+  }
+});
+
 client.on('debug', info => {
   if (
     /429|rate.?limit|gateway|connect|identify|session|waiting|close|error|failed/i.test(info) &&
@@ -190,9 +208,32 @@ process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 
 const LOGIN_TIMEOUT_MS = 180 * 1000;
 
+async function probeDiscordGatewayHttp(token) {
+  try {
+    const res = await fetch('https://discord.com/api/v10/gateway/bot', {
+      headers: { Authorization: `Bot ${token}` },
+      signal: AbortSignal.timeout(10_000)
+    });
+    const retryAfter = res.headers.get('retry-after');
+    const cfRay = res.headers.get('cf-ray');
+    if (!res.ok) {
+      lastDiscordError = `Gateway HTTP ${res.status}${retryAfter ? ` (Retry-After: ${retryAfter}s)` : ''}${cfRay ? ` [cf-ray: ${cfRay}]` : ''}`;
+      console.error(`❌ [Discord Probe] ${lastDiscordError}`);
+    } else {
+      const data = await res.json().catch(() => ({}));
+      console.log(`✅ [Discord Probe] HTTP 200 OK (remaining sessions: ${data?.session_start_limit?.remaining ?? '?'})`);
+    }
+  } catch (err) {
+    lastDiscordError = `Gateway probe failed: ${err.message}`;
+    console.error(`❌ [Discord Probe] ${lastDiscordError}`);
+  }
+}
+
 async function bootstrap() {
   await connectDB();
   startWebServer(client, () => lastDiscordError);
+
+  await probeDiscordGatewayHttp(process.env.DISCORD_TOKEN);
 
   console.log('🔐 Đang đăng nhập Discord Gateway...');
   const loginWatchdog = setTimeout(() => {
