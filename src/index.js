@@ -143,8 +143,17 @@ client.rest.on('rateLimited', info => {
   console.warn(`⏳ [Discord REST RateLimit] ${lastDiscordError}`);
 });
 
+client.on('debug', info => {
+  if (
+    /429|rate.?limit|gateway|connect|identify|session|waiting|close|error|failed/i.test(info) &&
+    !/token/i.test(info)
+  ) {
+    console.log(`[Discord Debug] ${info}`);
+  }
+});
+
 // ─── BOT SẴN SÀNG HOẠT ĐỘNG ────────────────────────────────────
-client.once('ready', () => {
+client.once('clientReady', () => {
   lastDiscordError = null;
   console.log(`✅ CAV Catty (${client.user.tag}) đã đăng nhập và sẵn sàng!`);
 
@@ -179,7 +188,7 @@ async function gracefulShutdown(signal) {
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 
-const LOGIN_TIMEOUT_MS = 45 * 1000;
+const LOGIN_TIMEOUT_MS = 180 * 1000;
 
 async function bootstrap() {
   await connectDB();
