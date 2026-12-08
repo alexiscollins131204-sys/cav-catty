@@ -10,6 +10,7 @@ const { hasExcludedRole, resolveGuildMember } = require('./roleHelper');
 // }
 const voiceSessions = new Map();
 
+const VOICE_ROLE_REFRESH_MS = 180 * 1000;
 let syncTimer = null;
 let trackedClient = null;
 
@@ -146,7 +147,8 @@ async function handleVoiceTransition(newState) {
     channelId: newState.channelId,
     isEligible: eligible,
     hasCam,
-    lastTick: now
+    lastTick: now,
+    lastRoleCheckAt: now
   });
 }
 
@@ -164,12 +166,18 @@ async function flushActiveVoiceSessions(targetGuildId = null) {
   for (const session of voiceSessions.values()) {
     if (targetGuildId && session.guildId !== targetGuildId) continue;
 
-    // Re-verify live No Racing role status even if GuildMembers gateway intent is disabled
+    // Re-verify live No Racing role status periodically (every 3 min) to avoid Discord REST 429 spam
     if (trackedClient) {
       const guild = trackedClient.guilds?.cache?.get(session.guildId);
       if (guild) {
-        const freshMember = await resolveGuildMember(guild, session.userId, { force: true });
-        const excludedNow = hasExcludedRole(freshMember);
+        const shouldRefreshFromRest = !session.lastRoleCheckAt || (now - session.lastRoleCheckAt >= VOICE_ROLE_REFRESH_MS);
+        const member = shouldRefreshFromRest
+          ? await resolveGuildMember(guild, session.userId, { force: true })
+          : (guild.members?.cache?.get(session.userId) || guild.voiceStates?.cache?.get(session.userId)?.member || null);
+        if (shouldRefreshFromRest) {
+          session.lastRoleCheckAt = now;
+        }
+        const excludedNow = hasExcludedRole(member);
         if (excludedNow && session.isEligible) {
           session.isEligible = false;
           session.lastTick = now;
@@ -177,8 +185,8 @@ async function flushActiveVoiceSessions(targetGuildId = null) {
         }
         if (!excludedNow && !session.isEligible) {
           const liveVoiceState = guild.voiceStates?.cache?.get(session.userId);
-          if (liveVoiceState && isVoiceStateEligible({ ...liveVoiceState, member: freshMember || liveVoiceState.member })) {
-            const refreshedState = { ...liveVoiceState, member: freshMember || liveVoiceState.member };
+          if (liveVoiceState && isVoiceStateEligible({ ...liveVoiceState, member: member || liveVoiceState.member })) {
+            const refreshedState = { ...liveVoiceState, member: member || liveVoiceState.member };
             session.isEligible = true;
             session.hasCam = isVoiceCamBonusEligible(refreshedState);
             session.lastTick = now;

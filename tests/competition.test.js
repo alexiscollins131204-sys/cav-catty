@@ -226,7 +226,15 @@ test('PostgreSQL SSL detection and parameterized SQL timeframe builder work clea
 });
 
 const { EXCLUDED_ROLE_IDS, IGNORED_TEXT_CHANNEL_IDS, LEADERBOARD_ALLOWED_ROLE_IDS } = require('../src/config/competition');
-const { hasExcludedRole, hasHigherRoleThanBot, checkCommandAccess } = require('../src/utils/roleHelper');
+const {
+  hasExcludedRole,
+  hasHigherRoleThanBot,
+  checkCommandAccess,
+  resolveGuildMember,
+  invalidateMemberCache,
+  clearMemberRoleCache,
+  takeTopNonExcluded
+} = require('../src/utils/roleHelper');
 const { renderLeaderboardCard } = require('../src/utils/leaderboardImage');
 
 test('Default ignored text channels exclude bot-owo and spam-bot', () => {
@@ -336,6 +344,123 @@ test('webServer.buildHealthStatus reports 503-ready degraded state when Discord 
   assert.equal(onlineStatus.discordReady, true);
   assert.equal(onlineStatus.status, 'online');
   assert.equal(onlineStatus.botTag, 'CAV Catty#1234');
+});
+
+test('resolveGuildMember caches forced fetches within TTL and supports invalidation/bypass', async () => {
+  clearMemberRoleCache();
+  let fetchCalls = 0;
+  const cache = new Map();
+
+  const guild = {
+    id: 'g-cache',
+    members: {
+      cache,
+      fetch: async ({ user }) => {
+        fetchCalls += 1;
+        if (user === 'u-gone') {
+          const err = new Error('Unknown Member');
+          err.code = 10007;
+          throw err;
+        }
+        const member = { id: user, roles: { cache: new Map() } };
+        cache.set(user, member);
+        return member;
+      }
+    }
+  };
+
+  await resolveGuildMember(guild, 'u-1', { force: true });
+  await resolveGuildMember(guild, 'u-1', { force: true });
+  assert.equal(fetchCalls, 1);
+
+  // Explicit bypassCache or invalidate forces a fresh REST call
+  await resolveGuildMember(guild, 'u-1', { force: true, bypassCache: true });
+  assert.equal(fetchCalls, 2);
+
+  invalidateMemberCache('g-cache', 'u-1');
+  await resolveGuildMember(guild, 'u-1', { force: true });
+  assert.equal(fetchCalls, 3);
+
+  // Negative cache for departed members (10007)
+  assert.equal(await resolveGuildMember(guild, 'u-gone', { force: true }), null);
+  assert.equal(await resolveGuildMember(guild, 'u-gone', { force: true }), null);
+  assert.equal(fetchCalls, 4);
+});
+
+test('checkCommandAccess uses fast-path for leaderboard role without REST fetchMe and resolves API member roles', async () => {
+  let fetchMeCalls = 0;
+  const modFastInteraction = {
+    commandName: 'textleaderboard',
+    user: { id: 'u-mod' },
+    guild: {
+      id: 'g-1',
+      ownerId: 'owner-1',
+      members: {
+        me: null,
+        fetchMe: async () => {
+          fetchMeCalls += 1;
+          return { roles: { highest: { id: 'bot-role', name: 'CAV Catty', position: 80 } } };
+        }
+      }
+    },
+    member: {
+      roles: ['1252662774174318696']
+    }
+  };
+
+  const fastAccess = await checkCommandAccess(modFastInteraction);
+  assert.equal(fastAccess.allowed, true);
+  assert.equal(fastAccess.reason, 'leaderboard_role');
+  assert.equal(fetchMeCalls, 0);
+
+  // Higher-role check works on raw API string[] roles using guild.roles.cache
+  const apiMemberAdminInteraction = {
+    commandName: 'checkuser',
+    user: { id: 'u-admin' },
+    guild: {
+      id: 'g-1',
+      ownerId: 'owner-1',
+      roles: {
+        cache: new Map([
+          ['g-1', { id: 'g-1', name: '@everyone', position: 0 }],
+          ['admin-role', { id: 'admin-role', name: 'Admin', position: 95 }]
+        ])
+      },
+      members: {
+        me: { roles: { highest: { id: 'bot-role', name: 'CAV Catty', position: 80 } } }
+      }
+    },
+    member: {
+      roles: ['admin-role']
+    }
+  };
+  assert.equal((await checkCommandAccess(apiMemberAdminInteraction)).allowed, true);
+});
+
+test('takeTopNonExcluded stops fetching Discord members once limit is satisfied', async () => {
+  clearMemberRoleCache();
+  let fetchCalls = 0;
+  const entries = Array.from({ length: 50 }, (_, i) => ({ userId: `u-${i}`, chatPoints: 100 - i }));
+  const guild = {
+    id: 'g-top',
+    members: {
+      cache: new Map(),
+      fetch: async ({ user }) => {
+        fetchCalls += 1;
+        // Mark u-1 as No Racing so we need to inspect 11 candidates (3 chunks = 15 calls max) instead of all 50
+        const hasNoRace = user === 'u-1';
+        return {
+          id: user,
+          roles: { cache: new Map(hasNoRace ? [['1578425612467707956', { id: '1578425612467707956' }]] : []) }
+        };
+      }
+    }
+  };
+
+  const top10 = await takeTopNonExcluded(guild, entries, 10, { forceRefresh: true });
+  assert.equal(top10.length, 10);
+  assert.equal(top10.some(e => e.userId === 'u-1'), false);
+  assert.ok(fetchCalls <= 15, `Expected <= 15 fetches, got ${fetchCalls}`);
 });
 
 test('renderLeaderboardCard produces valid PNG buffers for Voice Active and Chat cards', async () => {

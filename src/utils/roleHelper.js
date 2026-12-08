@@ -1,6 +1,19 @@
 const { EXCLUDED_ROLE_IDS, LEADERBOARD_ALLOWED_ROLE_IDS } = require('../config/competition');
 
 const LEADERBOARD_ONLY_COMMANDS = new Set(['textleaderboard', 'voiceleaderboard']);
+const ROLE_REFRESH_TTL_MS = 60 * 1000;
+const MISSING_MEMBER_TTL_MS = 5 * 60 * 1000;
+
+const memberRefreshState = new Map();
+
+function invalidateMemberCache(guildId, userId) {
+  if (!guildId || !userId) return;
+  memberRefreshState.delete(`${guildId}:${userId}`);
+}
+
+function clearMemberRoleCache() {
+  memberRefreshState.clear();
+}
 
 /**
  * Check whether a GuildMember (or member-like object) holds any role in `roleIds`.
@@ -38,21 +51,40 @@ function hasExcludedRole(member, excludedRoleIds = EXCLUDED_ROLE_IDS) {
 }
 
 /**
- * Resolve a GuildMember safely (REST single-member fetch when force=true, else cache first).
+ * Resolve a GuildMember safely with short TTL caching to prevent Discord REST 429 spam.
  * Returns null if the user left the guild or cannot be fetched.
  *
  * @param {import('discord.js').Guild} guild
  * @param {string} userId
- * @param {{ force?: boolean }} [options]
+ * @param {{ force?: boolean, bypassCache?: boolean }} [options]
  */
-async function resolveGuildMember(guild, userId, { force = false } = {}) {
+async function resolveGuildMember(guild, userId, { force = false, bypassCache = false } = {}) {
   if (!guild || !userId) return null;
   const cached = guild.members?.cache?.get(userId) || null;
   if (!force && cached) return cached;
 
+  const cacheKey = `${guild.id || 'guild'}:${userId}`;
+  const state = memberRefreshState.get(cacheKey);
+  const now = Date.now();
+
+  if (!bypassCache && state) {
+    if (state.missing && now - state.fetchedAt < MISSING_MEMBER_TTL_MS) {
+      return null;
+    }
+    if (!state.missing && cached && now - state.fetchedAt < ROLE_REFRESH_TTL_MS) {
+      return cached;
+    }
+  }
+
   try {
-    return await guild.members.fetch({ user: userId, force });
-  } catch {
+    const member = await guild.members.fetch({ user: userId, force });
+    memberRefreshState.set(cacheKey, { fetchedAt: now, missing: false });
+    return member;
+  } catch (err) {
+    if (err?.code === 10007 || err?.status === 404) {
+      memberRefreshState.set(cacheKey, { fetchedAt: now, missing: true });
+      return null;
+    }
     return cached;
   }
 }
@@ -69,15 +101,39 @@ async function filterExcludedRoleEntries(
   entries,
   { excludedRoleIds = EXCLUDED_ROLE_IDS, forceRefresh = false } = {}
 ) {
-  if (!guild || !entries || entries.length === 0 || !excludedRoleIds || excludedRoleIds.size === 0) {
-    return entries;
+  return takeTopNonExcluded(guild, entries, entries?.length || 0, {
+    excludedRoleIds,
+    forceRefresh
+  });
+}
+
+/**
+ * Walk a pre-sorted list of entries and return up to `limit` entries that do NOT hold an excluded role.
+ * Stops fetching Discord members as soon as `limit` entries are found (prevents N*REST latency & 429).
+ *
+ * @param {import('discord.js').Guild | null | undefined} guild
+ * @param {Array<{ userId: string }>} sortedEntries
+ * @param {number} limit
+ * @param {{ excludedRoleIds?: Set<string>, forceRefresh?: boolean }} [options]
+ */
+async function takeTopNonExcluded(
+  guild,
+  sortedEntries,
+  limit = 10,
+  { excludedRoleIds = EXCLUDED_ROLE_IDS, forceRefresh = false } = {}
+) {
+  if (!sortedEntries || sortedEntries.length === 0 || limit <= 0) {
+    return [];
+  }
+  if (!guild || !excludedRoleIds || excludedRoleIds.size === 0) {
+    return sortedEntries.slice(0, limit);
   }
 
   const kept = [];
   const concurrency = 5;
 
-  for (let i = 0; i < entries.length; i += concurrency) {
-    const chunk = entries.slice(i, i + concurrency);
+  for (let i = 0; i < sortedEntries.length && kept.length < limit; i += concurrency) {
+    const chunk = sortedEntries.slice(i, i + concurrency);
     const resolved = await Promise.all(
       chunk.map(async entry => {
         const member = await resolveGuildMember(guild, entry.userId, { force: forceRefresh });
@@ -87,11 +143,32 @@ async function filterExcludedRoleEntries(
     for (const item of resolved) {
       if (!item.excluded) {
         kept.push(item.entry);
+        if (kept.length >= limit) break;
       }
     }
   }
 
   return kept;
+}
+
+function getHighestRoleFromMember(guild, member) {
+  if (!member) return null;
+  if (member.roles?.highest) return member.roles.highest;
+
+  const rawRoles = Array.isArray(member.roles) ? member.roles : member._roles;
+  const roleCache = guild?.roles?.cache;
+  if (Array.isArray(rawRoles) && roleCache && typeof roleCache.get === 'function') {
+    let highest = roleCache.get(guild.id) || { id: guild.id, name: '@everyone', position: 0 };
+    for (const roleId of rawRoles) {
+      const role = roleCache.get(roleId);
+      if (role && role.position > highest.position) {
+        highest = role;
+      }
+    }
+    return highest;
+  }
+
+  return null;
 }
 
 /**
@@ -113,16 +190,17 @@ async function hasHigherRoleThanBot(interaction) {
     interaction.guild.members?.me ||
     (await interaction.guild.members?.fetchMe?.().catch(() => null));
 
-  const callerMember =
-    (interaction.member?.roles?.highest ? interaction.member : null) ||
-    (await resolveGuildMember(interaction.guild, interaction.user.id, { force: true }));
+  let callerHighest = getHighestRoleFromMember(interaction.guild, interaction.member);
+  if (!callerHighest) {
+    const fetchedMember = await resolveGuildMember(interaction.guild, interaction.user.id, { force: true });
+    callerHighest = getHighestRoleFromMember(interaction.guild, fetchedMember);
+  }
 
-  if (!botMember || !callerMember) {
+  if (!botMember || !callerHighest) {
     return { allowed: false, reason: 'unresolved' };
   }
 
   const botHighest = botMember.roles.highest;
-  const callerHighest = callerMember.roles.highest;
 
   if (callerHighest.position > botHighest.position) {
     return { allowed: true };
@@ -150,13 +228,25 @@ async function checkCommandAccess(
   interaction,
   { leaderboardRoleIds = LEADERBOARD_ALLOWED_ROLE_IDS } = {}
 ) {
+  if (!interaction?.guild) {
+    return { allowed: false, reason: 'dm' };
+  }
+
+  // Fast-path synchronous check for leaderboard roles so deferReply runs well within Discord's 3s limit
+  if (
+    LEADERBOARD_ONLY_COMMANDS.has(interaction.commandName) &&
+    leaderboardRoleIds?.size > 0 &&
+    hasAnyRole(interaction.member, leaderboardRoleIds)
+  ) {
+    return { allowed: true, reason: 'leaderboard_role' };
+  }
+
   const roleGuard = await hasHigherRoleThanBot(interaction);
   if (roleGuard.allowed) {
     return { allowed: true, reason: 'higher_role' };
   }
 
   if (
-    interaction?.guild &&
     LEADERBOARD_ONLY_COMMANDS.has(interaction.commandName) &&
     leaderboardRoleIds?.size > 0
   ) {
@@ -177,7 +267,10 @@ module.exports = {
   hasAnyRole,
   hasExcludedRole,
   resolveGuildMember,
+  invalidateMemberCache,
+  clearMemberRoleCache,
   filterExcludedRoleEntries,
+  takeTopNonExcluded,
   hasHigherRoleThanBot,
   checkCommandAccess
 };

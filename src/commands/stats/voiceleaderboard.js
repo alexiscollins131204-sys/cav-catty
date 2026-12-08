@@ -1,9 +1,9 @@
 const { SlashCommandBuilder, AttachmentBuilder } = require('discord.js');
 const { getDailyGuildAggregates } = require('../../db/statsRepo');
 const { getMonthNumberFromKey } = require('../../utils/dateHelper');
-const { getCompetitionStandings } = require('../../utils/monthlyManager');
+const { getTopLeaderboardEntries } = require('../../utils/monthlyManager');
 const { getLiveUnsavedVoiceMap } = require('../../utils/voiceTracker');
-const { resolveGuildMember, filterExcludedRoleEntries } = require('../../utils/roleHelper');
+const { resolveGuildMember, takeTopNonExcluded } = require('../../utils/roleHelper');
 const {
   renderLeaderboardCard,
   formatCompactHoursMinutes,
@@ -48,14 +48,15 @@ module.exports = {
     let subtitle = 'Top 10 thành viên đàm thoại siêng năng nhất';
 
     if (timeframe === 'month') {
-      const { state, standings } = await getCompetitionStandings(interaction.guild.id, {
+      const { state, entries } = await getTopLeaderboardEntries(interaction.guild.id, 'voice', {
+        limit: 10,
         includeLiveVoice: true,
         client: interaction.client,
         forceRoleRefresh: true
       });
       const monthNum = getMonthNumberFromKey(state.activeMonth);
       subtitle = `Top 10 thành viên đàm thoại siêng năng nhất • Tháng ${monthNum}`;
-      topEntries = standings.voiceBoard.slice(0, 10);
+      topEntries = entries;
     } else {
       const rows = await getDailyGuildAggregates(interaction.guild.id, timeframe);
       const mergedMap = new Map();
@@ -83,13 +84,7 @@ module.exports = {
         }
       }
 
-      const filtered = await filterExcludedRoleEntries(
-        interaction.guild,
-        Array.from(mergedMap.values()),
-        { forceRefresh: true }
-      );
-
-      topEntries = filtered
+      const sorted = Array.from(mergedMap.values())
         .map(u => {
           const effectiveSecs = u.voiceDuration + u.voiceCamDuration;
           return {
@@ -99,8 +94,11 @@ module.exports = {
           };
         })
         .filter(u => u.voiceDuration > 0 || u.voicePoints > 0)
-        .sort((a, b) => b.voicePoints - a.voicePoints || b.effectiveVoiceSeconds - a.effectiveVoiceSeconds)
-        .slice(0, 10);
+        .sort((a, b) => b.voicePoints - a.voicePoints || b.effectiveVoiceSeconds - a.effectiveVoiceSeconds);
+
+      topEntries = await takeTopNonExcluded(interaction.guild, sorted, 10, {
+        forceRefresh: true
+      });
 
       const labels = {
         today: 'Hôm nay',

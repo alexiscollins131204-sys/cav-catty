@@ -6,6 +6,7 @@ const {
   ANNOUNCE_CHANNEL_ID,
   ANNOUNCE_HOUR,
   ANNOUNCE_MINUTE,
+  FINAL_RACE_POINTS,
   PRIZES
 } = require('../config/competition');
 const {
@@ -17,7 +18,7 @@ const {
 } = require('./dateHelper');
 const { calculateCompetitionStandings, buildMonthlyAnnouncement } = require('./scoring');
 const { getOrInitGuildState, updateGuildState } = require('./guildStateService');
-const { filterExcludedRoleEntries } = require('./roleHelper');
+const { filterExcludedRoleEntries, takeTopNonExcluded } = require('./roleHelper');
 const {
   flushActiveVoiceSessions,
   resetActiveVoiceTimers,
@@ -27,14 +28,7 @@ const {
 // Prevent concurrent finalization of the same guild
 const finalizingGuilds = new Set();
 
-/**
- * Fetch active competition stats for a guild, optionally merging live unsaved voice seconds
- * and filtering out members who currently hold an excluded ("No Racing") role.
- */
-async function getCompetitionStandings(
-  guildId,
-  { includeLiveVoice = true, client = null, forceRoleRefresh = false } = {}
-) {
+async function loadMergedCycleEntries(guildId, includeLiveVoice = true) {
   const state = await getOrInitGuildState(guildId);
   const rows = await getCompetitionStatsByCycle(guildId, state.activeCycleId);
 
@@ -62,7 +56,70 @@ async function getCompetitionStandings(
     }
   }
 
-  let entries = Array.from(mergedMap.values());
+  return { state, rawEntries: Array.from(mergedMap.values()) };
+}
+
+/**
+ * Fast top-N leaderboard query for 'chat' or 'voice': sorts raw standings first and only
+ * refreshes Discord member roles for top candidates until `limit` non-excluded entries are found.
+ */
+async function getTopLeaderboardEntries(
+  guildId,
+  boardType,
+  { limit = 10, includeLiveVoice = true, client = null, forceRoleRefresh = true } = {}
+) {
+  const { state, rawEntries } = await loadMergedCycleEntries(guildId, includeLiveVoice);
+  const rawStandings = calculateCompetitionStandings(rawEntries);
+  const sorted = boardType === 'voice' ? rawStandings.voiceBoard : rawStandings.chatBoard;
+  const guild = client?.guilds?.cache?.get(guildId) || null;
+  const entries = guild
+    ? await takeTopNonExcluded(guild, sorted, limit, { forceRefresh: forceRoleRefresh })
+    : sorted.slice(0, limit);
+
+  return { state, entries };
+}
+
+/**
+ * Compute Top Final standings efficiently by only resolving roles for enough top Chat & Voice
+ * candidates to fill FINAL_RACE_POINTS slots (typically 3-8 users instead of entire guild).
+ */
+async function getFinalCompetitionStandings(
+  guildId,
+  { includeLiveVoice = true, client = null, forceRoleRefresh = true } = {}
+) {
+  const { state, rawEntries } = await loadMergedCycleEntries(guildId, includeLiveVoice);
+  const rawStandings = calculateCompetitionStandings(rawEntries);
+  const guild = client?.guilds?.cache?.get(guildId) || null;
+
+  if (!guild) {
+    return { state, standings: rawStandings };
+  }
+
+  const slots = FINAL_RACE_POINTS.length;
+  const [eligibleChat, eligibleVoice] = await Promise.all([
+    takeTopNonExcluded(guild, rawStandings.chatBoard, slots, { forceRefresh: forceRoleRefresh }),
+    takeTopNonExcluded(guild, rawStandings.voiceBoard, slots, { forceRefresh: forceRoleRefresh })
+  ]);
+
+  const finalistMap = new Map();
+  for (const entry of eligibleChat) finalistMap.set(entry.userId, entry);
+  for (const entry of eligibleVoice) finalistMap.set(entry.userId, entry);
+
+  const standings = calculateCompetitionStandings(Array.from(finalistMap.values()));
+  return { state, standings };
+}
+
+/**
+ * Fetch active competition stats for a guild, optionally merging live unsaved voice seconds
+ * and filtering out members who currently hold an excluded ("No Racing") role.
+ */
+async function getCompetitionStandings(
+  guildId,
+  { includeLiveVoice = true, client = null, forceRoleRefresh = false } = {}
+) {
+  const { state, rawEntries } = await loadMergedCycleEntries(guildId, includeLiveVoice);
+
+  let entries = rawEntries;
   const guild = client?.guilds?.cache?.get(guildId) || null;
   if (guild) {
     entries = await filterExcludedRoleEntries(guild, entries, {
@@ -78,7 +135,7 @@ async function getCompetitionStandings(
  * Generate a preview announcement string for the current active month without resetting points.
  */
 async function buildPreviewAnnouncement(guildId, client = null) {
-  const { state, standings } = await getCompetitionStandings(guildId, {
+  const { state, standings } = await getFinalCompetitionStandings(guildId, {
     includeLiveVoice: true,
     client,
     forceRoleRefresh: true
@@ -149,7 +206,7 @@ async function finalizeAndResetMonth(client, guildId, options = {}) {
     }
 
     // 3. Calculate final standings for the active cycle (excluding No Racing members)
-    const { standings } = await getCompetitionStandings(guildId, {
+    const { standings } = await getFinalCompetitionStandings(guildId, {
       includeLiveVoice: false,
       client,
       forceRoleRefresh: true
@@ -317,6 +374,8 @@ async function checkAndFinalizeAllGuilds(client) {
 }
 
 module.exports = {
+  getTopLeaderboardEntries,
+  getFinalCompetitionStandings,
   getCompetitionStandings,
   buildPreviewAnnouncement,
   finalizeAndResetMonth,

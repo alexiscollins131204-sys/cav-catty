@@ -1,8 +1,8 @@
 const { SlashCommandBuilder, AttachmentBuilder } = require('discord.js');
 const { getDailyGuildAggregates } = require('../../db/statsRepo');
 const { getMonthNumberFromKey } = require('../../utils/dateHelper');
-const { getCompetitionStandings } = require('../../utils/monthlyManager');
-const { resolveGuildMember, filterExcludedRoleEntries } = require('../../utils/roleHelper');
+const { getTopLeaderboardEntries } = require('../../utils/monthlyManager');
+const { resolveGuildMember, takeTopNonExcluded } = require('../../utils/roleHelper');
 const { renderLeaderboardCard, buildCardRows } = require('../../utils/leaderboardImage');
 
 module.exports = {
@@ -31,28 +31,28 @@ module.exports = {
     let subtitle = 'Top 10 thành viên tương tác tích cực nhất';
 
     if (timeframe === 'month') {
-      const { state, standings } = await getCompetitionStandings(interaction.guild.id, {
-        includeLiveVoice: true,
+      const { state, entries } = await getTopLeaderboardEntries(interaction.guild.id, 'chat', {
+        limit: 10,
+        includeLiveVoice: false,
         client: interaction.client,
         forceRoleRefresh: true
       });
       const monthNum = getMonthNumberFromKey(state.activeMonth);
       subtitle = `Top 10 thành viên tương tác tích cực nhất • Tháng ${monthNum}`;
-      topEntries = standings.chatBoard.slice(0, 10);
+      topEntries = entries;
     } else {
       const rows = await getDailyGuildAggregates(interaction.guild.id, timeframe);
-      const filtered = await filterExcludedRoleEntries(interaction.guild, rows, {
-        forceRefresh: true
-      });
-
-      topEntries = filtered
+      const sorted = rows
         .map(u => ({
           userId: u.userId,
           chatPoints: u.totalMessages
         }))
         .filter(u => u.chatPoints > 0)
-        .sort((a, b) => b.chatPoints - a.chatPoints)
-        .slice(0, 10);
+        .sort((a, b) => b.chatPoints - a.chatPoints);
+
+      topEntries = await takeTopNonExcluded(interaction.guild, sorted, 10, {
+        forceRefresh: true
+      });
 
       const labels = {
         today: 'Hôm nay',

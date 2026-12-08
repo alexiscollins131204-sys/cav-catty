@@ -113,7 +113,10 @@ module.exports = {
     const targetUser = interaction.options.getUser('user') || interaction.user;
     const timeframe = interaction.options.getString('time') ?? 'month';
 
-    const member = await resolveGuildMember(interaction.guild, targetUser.id, { force: true });
+    const member = await resolveGuildMember(interaction.guild, targetUser.id, {
+      force: true,
+      bypassCache: true
+    });
     const isExcluded = hasExcludedRole(member);
 
     let stats;
@@ -123,7 +126,7 @@ module.exports = {
       const { state, standings } = await getCompetitionStandings(interaction.guild.id, {
         includeLiveVoice: true,
         client: interaction.client,
-        forceRoleRefresh: true
+        forceRoleRefresh: false
       });
       const monthNum = getMonthNumberFromKey(state.activeMonth);
       periodLabel = `Tháng ${monthNum} (${state.activeMonth})`;
