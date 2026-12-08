@@ -13,6 +13,13 @@ const voiceSessions = new Map();
 const VOICE_ROLE_REFRESH_MS = 180 * 1000;
 let syncTimer = null;
 let trackedClient = null;
+let gatewayPaused = false;
+let lastSyncAt = null;
+let restRefreshGuard = () => false;
+
+function setRestRefreshGuard(fn) {
+  restRefreshGuard = typeof fn === 'function' ? fn : () => false;
+}
 
 function getSessionKey(guildId, userId) {
   return `${guildId}:${userId}`;
@@ -166,11 +173,13 @@ async function flushActiveVoiceSessions(targetGuildId = null) {
   for (const session of voiceSessions.values()) {
     if (targetGuildId && session.guildId !== targetGuildId) continue;
 
-    // Re-verify live No Racing role status periodically (every 3 min) to avoid Discord REST 429 spam
+    // Re-verify live No Racing role status periodically (every 3 min) unless in REST 429 cooldown
     if (trackedClient) {
       const guild = trackedClient.guilds?.cache?.get(session.guildId);
       if (guild) {
-        const shouldRefreshFromRest = !session.lastRoleCheckAt || (now - session.lastRoleCheckAt >= VOICE_ROLE_REFRESH_MS);
+        const shouldRefreshFromRest =
+          !restRefreshGuard() &&
+          (!session.lastRoleCheckAt || (now - session.lastRoleCheckAt >= VOICE_ROLE_REFRESH_MS));
         const member = shouldRefreshFromRest
           ? await resolveGuildMember(guild, session.userId, { force: true })
           : (guild.members?.cache?.get(session.userId) || guild.voiceStates?.cache?.get(session.userId)?.member || null);
@@ -211,6 +220,7 @@ async function flushActiveVoiceSessions(targetGuildId = null) {
   if (batch.length > 0) {
     try {
       await recordVoiceBatch(batch);
+      lastSyncAt = new Date().toISOString();
     } catch (err) {
       console.error('[flushActiveVoiceSessions Lỗi]', err.message);
     }
@@ -253,13 +263,30 @@ function getLiveUnsavedVoiceMap(guildId) {
 }
 
 /**
- * Scan members already sitting in voice channels when the bot boots up.
+ * Flush earned voice seconds right up to Gateway disconnect and freeze timers so no phantom
+ * voice time accrues while the bot has no live Discord Gateway connection.
  */
-function scanActiveVoices(client) {
+async function pauseVoiceSessionsOnDisconnect() {
+  gatewayPaused = true;
+  await flushActiveVoiceSessions();
+  const now = Date.now();
+  for (const session of voiceSessions.values()) {
+    session.isEligible = false;
+    session.lastTick = now;
+  }
+}
+
+/**
+ * Reconcile active voice sessions with Discord's live voice state cache (on boot, READY, or RESUME).
+ * Removes members who left while disconnected and restarts timers cleanly from `now` without double-counting.
+ */
+function reconcileActiveVoices(client) {
   trackedClient = client;
+  gatewayPaused = false;
   let eligibleCount = 0;
   let totalCount = 0;
   const now = Date.now();
+  const liveKeys = new Set();
 
   client.guilds.cache.forEach(guild => {
     guild.voiceStates.cache.forEach(voiceState => {
@@ -268,6 +295,7 @@ function scanActiveVoices(client) {
         const eligible = isVoiceStateEligible(voiceState);
         if (eligible) eligibleCount += 1;
         const key = getSessionKey(guild.id, voiceState.id);
+        liveKeys.add(key);
         voiceSessions.set(key, {
           guildId: guild.id,
           userId: voiceState.id,
@@ -275,13 +303,37 @@ function scanActiveVoices(client) {
           channelId: voiceState.channelId,
           isEligible: eligible,
           hasCam: isVoiceCamBonusEligible(voiceState),
-          lastTick: now
+          lastTick: now,
+          lastRoleCheckAt: now
         });
       }
     });
   });
 
-  console.log(`🎙️ [Scan] Phát hiện ${totalCount} thành viên trong Voice (${eligibleCount} người đang mở mic+loa hợp lệ).`);
+  let removedCount = 0;
+  for (const key of voiceSessions.keys()) {
+    if (!liveKeys.has(key)) {
+      voiceSessions.delete(key);
+      removedCount += 1;
+    }
+  }
+
+  console.log(
+    `🎙️ [Voice Reconcile] ${totalCount} thành viên đang trong Voice (${eligibleCount} hợp lệ` +
+    `${removedCount > 0 ? `, đã dọn ${removedCount} phiên rời phòng lúc mất kết nối` : ''}).`
+  );
+}
+
+function scanActiveVoices(client) {
+  reconcileActiveVoices(client);
+}
+
+function getVoiceTrackerStatus() {
+  return {
+    activeSessions: voiceSessions.size,
+    pausedByDisconnect: gatewayPaused,
+    lastSyncAt
+  };
 }
 
 /**
@@ -290,6 +342,7 @@ function scanActiveVoices(client) {
 function startVoiceSyncLoop() {
   if (syncTimer) clearInterval(syncTimer);
   syncTimer = setInterval(() => {
+    if (gatewayPaused) return;
     flushActiveVoiceSessions().catch(err => {
       console.error('[VoiceSyncLoop Lỗi]', err);
     });
@@ -304,8 +357,12 @@ module.exports = {
   consumeSessionElapsed,
   handleVoiceTransition,
   flushActiveVoiceSessions,
+  pauseVoiceSessionsOnDisconnect,
+  reconcileActiveVoices,
   resetActiveVoiceTimers,
   getLiveUnsavedVoiceMap,
   scanActiveVoices,
-  startVoiceSyncLoop
+  startVoiceSyncLoop,
+  setRestRefreshGuard,
+  getVoiceTrackerStatus
 };

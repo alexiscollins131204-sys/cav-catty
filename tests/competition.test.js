@@ -522,6 +522,58 @@ test('gatewayGuard enforces single login attempt, stops on fatal 401/4004 auth, 
   assert.equal(isFatalAuthError({ status: 429, message: 'Rate limited' }), false);
 });
 
+test('EventProcessingQueue processes same-lane tasks sequentially and deduplicates replays', async () => {
+  const { EventProcessingQueue } = require('../src/utils/eventQueue');
+  const queue = new EventProcessingQueue({ dedupeTtlMs: 60_000, maxDedupeEntries: 100 });
+  const order = [];
+
+  await Promise.all([
+    queue.enqueue('g1:u1', async () => {
+      await new Promise(r => setTimeout(r, 15));
+      order.push('first');
+    }, { dedupeKey: 'msg:101' }),
+    queue.enqueue('g1:u1', async () => {
+      order.push('duplicate');
+    }, { dedupeKey: 'msg:101' }),
+    queue.enqueue('g1:u1', async () => {
+      order.push('second');
+    }, { dedupeKey: 'msg:102' })
+  ]);
+
+  assert.deepEqual(order, ['first', 'second']);
+  const stats = queue.getStats();
+  assert.equal(stats.processed, 2);
+  assert.equal(stats.deduplicated, 1);
+  assert.equal(stats.errors, 0);
+  assert.equal(stats.pending, 0);
+});
+
+test('webServer.buildHealthStatus reports independent gateway, rest, database, eventQueue, and voice status', () => {
+  const startWebServer = require('../src/utils/webServer');
+  const health = startWebServer.buildHealthStatus(
+    { isReady: () => false, ws: { status: 3, ping: -1 } },
+    {
+      lastDiscordError: 'REST HTTP 429',
+      retryAfterRemainingSeconds: 120,
+      invalidRequests10m: 1,
+      rateLimited: true,
+      gateway: { disconnectCount: 2, resumeCount: 1, lastReadyAt: '2026-12-08T14:00:00Z' },
+      database: { connected: true, lastDbError: null },
+      eventQueue: { pending: 0, processed: 42, deduplicated: 3, errors: 0 },
+      voice: { activeSessions: 5, pausedByDisconnect: true }
+    }
+  );
+
+  assert.equal(health.gateway.ready, false);
+  assert.equal(health.gateway.disconnectCount, 2);
+  assert.equal(health.rest.rateLimited, true);
+  assert.equal(health.rest.retryAfterRemainingSeconds, 120);
+  assert.equal(health.database.connected, true);
+  assert.equal(health.eventQueue.processed, 42);
+  assert.equal(health.eventQueue.deduplicated, 3);
+  assert.equal(health.voice.pausedByDisconnect, true);
+});
+
 test('renderLeaderboardCard produces valid PNG buffers for Voice Active and Chat cards', async () => {
   const { formatVoiceLeaderboardCell } = require('../src/commands/stats/voiceleaderboard');
   const formatted = formatVoiceLeaderboardCell({

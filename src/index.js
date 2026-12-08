@@ -5,19 +5,23 @@ dns.setDefaultResultOrder('ipv4first');
 const { Client, GatewayIntentBits, Collection, ActivityType } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
-const { connectDB, closeDB } = require('./utils/connectDB');
+const { connectDB, closeDB, getDbHealth } = require('./utils/connectDB');
 const startWebServer = require('./utils/webServer');
 const registerCronJobs = require('./utils/cronJobs');
 const { checkCommandAccess } = require('./utils/roleHelper');
+const { defaultEventQueue } = require('./utils/eventQueue');
 const {
   InvalidRequestTracker,
   createLoginController,
   attachGatewayDiagnostics
 } = require('./utils/gatewayGuard');
 const {
-  scanActiveVoices,
+  reconcileActiveVoices,
+  pauseVoiceSessionsOnDisconnect,
   startVoiceSyncLoop,
-  flushActiveVoiceSessions
+  flushActiveVoiceSessions,
+  setRestRefreshGuard,
+  getVoiceTrackerStatus
 } = require('./utils/voiceTracker');
 
 const client = new Client({
@@ -127,9 +131,17 @@ const loginController = createLoginController({
   tracker: gatewayTracker
 });
 
-attachGatewayDiagnostics(client, {
+setRestRefreshGuard(() => gatewayTracker.isRateLimited());
+
+const gatewayDiagnostics = attachGatewayDiagnostics(client, {
   tracker: gatewayTracker,
   loginController,
+  onDisconnect: async () => {
+    await pauseVoiceSessionsOnDisconnect();
+  },
+  onResume: () => {
+    reconcileActiveVoices(client);
+  },
   enableVerboseDebug: process.env.DISCORD_DEBUG !== 'false'
 });
 
@@ -144,8 +156,8 @@ client.once('clientReady', () => {
     status: 'online'
   });
 
-  // Quét ai đang ở sẵn trong Voice và nạp vào bộ đếm realtime
-  scanActiveVoices(client);
+  // Đối soát & nạp phiên Voice thực tế sau khi READY
+  reconcileActiveVoices(client);
 
   // Kích hoạt đồng bộ Voice lên PostgreSQL
   startVoiceSyncLoop();
@@ -175,7 +187,13 @@ const LOGIN_TIMEOUT_MS = 180 * 1000;
 
 async function bootstrap() {
   await connectDB();
-  startWebServer(client, () => loginController.getState());
+  startWebServer(client, () => ({
+    ...loginController.getState(),
+    gateway: gatewayDiagnostics.getStats(),
+    database: getDbHealth(),
+    eventQueue: defaultEventQueue.getStats(),
+    voice: getVoiceTrackerStatus()
+  }));
 
   const loginWatchdog = setTimeout(() => {
     if (!client.isReady()) {

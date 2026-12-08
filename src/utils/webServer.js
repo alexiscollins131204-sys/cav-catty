@@ -9,18 +9,38 @@ function buildHealthStatus(client = null, lastDiscordErrorOrState = null) {
   const lastDiscordError = state.lastDiscordError || null;
   const retryAfterRemainingSeconds = Number(state.retryAfterRemainingSeconds || 0);
   const invalidRequests10m = Number(state.invalidRequests10m || 0);
+  const wsStatus = client?.ws?.status ?? null;
+  const wsPingMs = Number.isFinite(client?.ws?.ping) ? client.ws.ping : null;
 
   return {
     status: discordReady ? 'online' : 'degraded',
     discordReady,
     bot: 'CAV Catty',
     botTag: client?.user?.tag || null,
-    wsStatus: client?.ws?.status ?? null,
-    wsPingMs: Number.isFinite(client?.ws?.ping) ? client.ws.ping : null,
+    wsStatus,
+    wsPingMs,
     uptimeSeconds: Math.floor(process.uptime()),
     retryAfterRemainingSeconds,
     invalidRequests10m,
     lastDiscordError,
+    gateway: {
+      ready: discordReady,
+      wsStatus,
+      wsPingMs,
+      lastReadyAt: state.gateway?.lastReadyAt || null,
+      lastDisconnectAt: state.gateway?.lastDisconnectAt || null,
+      disconnectCount: Number(state.gateway?.disconnectCount || 0),
+      resumeCount: Number(state.gateway?.resumeCount || 0)
+    },
+    rest: {
+      rateLimited: Boolean(state.rateLimited || retryAfterRemainingSeconds > 0),
+      retryAfterRemainingSeconds,
+      invalidRequests10m,
+      lastDiscordError
+    },
+    database: state.database || null,
+    eventQueue: state.eventQueue || null,
+    voice: state.voice || null,
     timestamp: new Date().toISOString(),
     message: discordReady
       ? '✅ CAV Catty đang hoạt động!'

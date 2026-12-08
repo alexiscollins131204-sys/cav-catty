@@ -2,6 +2,7 @@ const { IGNORED_TEXT_CHANNEL_IDS } = require('../config/competition');
 const { defaultChatAntiSpam } = require('../utils/antiSpam');
 const { recordValidChatMessage } = require('../utils/guildStateService');
 const { hasExcludedRole, resolveGuildMember } = require('../utils/roleHelper');
+const { defaultEventQueue } = require('../utils/eventQueue');
 
 module.exports = {
   name: 'messageCreate',
@@ -17,28 +18,37 @@ module.exports = {
       return;
     }
 
-    // Thành viên có role "No Racing" không tính điểm đua
-    const member = message.member || await resolveGuildMember(message.guild, message.author.id);
-    if (hasExcludedRole(member)) {
-      return;
-    }
+    const laneKey = `${message.guild.id}:${message.author.id}`;
+    const dedupeKey = message.id ? `msg:${message.id}` : null;
 
-    // Anti-spam: tối đa 4 tin nhắn hợp lệ trong cửa sổ 10s
-    const check = defaultChatAntiSpam.checkAndRecord(message.guild.id, message.author.id);
-    if (!check.allowed) {
-      return;
-    }
+    await defaultEventQueue.enqueue(
+      laneKey,
+      async () => {
+        // Thành viên có role "No Racing" không tính điểm đua
+        const member = message.member || await resolveGuildMember(message.guild, message.author.id);
+        if (hasExcludedRole(member)) {
+          return;
+        }
 
-    try {
-      await recordValidChatMessage({
-        guildId: message.guild.id,
-        userId: message.author.id,
-        username: message.author.username
-      });
-    } catch (err) {
-      if (err.code !== 11000) {
-        console.error('[messageCreate] Lỗi DB:', err.message);
-      }
-    }
+        // Anti-spam: tối đa 4 tin nhắn hợp lệ trong cửa sổ 10s
+        const check = defaultChatAntiSpam.checkAndRecord(message.guild.id, message.author.id);
+        if (!check.allowed) {
+          return;
+        }
+
+        try {
+          await recordValidChatMessage({
+            guildId: message.guild.id,
+            userId: message.author.id,
+            username: message.author.username
+          });
+        } catch (err) {
+          if (err.code !== 11000) {
+            console.error('[messageCreate] Lỗi DB:', err.message);
+          }
+        }
+      },
+      { dedupeKey }
+    );
   }
 };

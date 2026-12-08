@@ -44,8 +44,24 @@ function getPool() {
   return pool;
 }
 
+let connected = false;
+const dbHealth = {
+  connected: false,
+  lastOkAt: null,
+  lastDbError: null
+};
+
 async function query(text, params = []) {
-  return getPool().query(text, params);
+  try {
+    const res = await getPool().query(text, params);
+    dbHealth.connected = true;
+    dbHealth.lastOkAt = new Date().toISOString();
+    dbHealth.lastDbError = null;
+    return res;
+  } catch (err) {
+    dbHealth.lastDbError = err.message;
+    throw err;
+  }
 }
 
 async function initSchema() {
@@ -103,16 +119,19 @@ async function initSchema() {
   await query(sql);
 }
 
-let connected = false;
-
 async function connectDB() {
   if (connected) return;
   try {
     await query('SELECT 1');
     await initSchema();
     connected = true;
+    dbHealth.connected = true;
+    dbHealth.lastOkAt = new Date().toISOString();
+    dbHealth.lastDbError = null;
     console.log('✅ Đã kết nối PostgreSQL và khởi tạo bảng thành công!');
   } catch (err) {
+    dbHealth.connected = false;
+    dbHealth.lastDbError = err.message;
     console.error('❌ Lỗi kết nối PostgreSQL:', err.message);
     process.exit(1);
   }
@@ -123,7 +142,12 @@ async function closeDB() {
     await pool.end();
     pool = null;
     connected = false;
+    dbHealth.connected = false;
   }
+}
+
+function getDbHealth() {
+  return { ...dbHealth };
 }
 
 module.exports = {
@@ -132,5 +156,6 @@ module.exports = {
   initSchema,
   connectDB,
   closeDB,
+  getDbHealth,
   shouldUseSSL
 };

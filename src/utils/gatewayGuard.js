@@ -86,11 +86,16 @@ class InvalidRequestTracker {
     return Math.ceil((this.rateLimitUntil - nowMs) / 1000);
   }
 
+  isRateLimited(nowMs = Date.now()) {
+    return this.getRetryAfterRemainingSeconds(nowMs) > 0;
+  }
+
   getSnapshot(nowMs = Date.now()) {
     this.prune(nowMs);
     return {
       invalidRequests10m: this.timestamps.length,
       retryAfterRemainingSeconds: this.getRetryAfterRemainingSeconds(nowMs),
+      rateLimited: this.isRateLimited(nowMs),
       lastDiscordError: this.lastDiscordError
     };
   }
@@ -149,7 +154,19 @@ function createLoginController({ client, getToken, tracker = new InvalidRequestT
 /**
  * Attach Gateway + REST monitoring listeners without overriding discord.js internal backoff/resume.
  */
-function attachGatewayDiagnostics(client, { tracker, loginController, enableVerboseDebug = true, logger = console }) {
+function attachGatewayDiagnostics(
+  client,
+  { tracker, loginController, onDisconnect = null, onResume = null, enableVerboseDebug = true, logger = console }
+) {
+  let disconnectCount = 0;
+  let resumeCount = 0;
+  let lastDisconnectAt = null;
+  let lastReadyAt = null;
+
+  client.on('clientReady', () => {
+    lastReadyAt = new Date().toISOString();
+  });
+
   client.on('error', err => {
     tracker.lastDiscordError = err.message;
     logger.error('❌ [Discord Client Error]:', err.message);
@@ -166,12 +183,19 @@ function attachGatewayDiagnostics(client, { tracker, loginController, enableVerb
 
   client.on('shardDisconnect', (event, shardId) => {
     const code = event?.code ?? 'unknown';
+    disconnectCount += 1;
+    lastDisconnectAt = new Date().toISOString();
     tracker.lastDiscordError = `Shard ${shardId} disconnected: ${code}`;
     logger.error('[GATEWAY DISCONNECT]', {
       shardId,
       code,
       reason: event?.reason
     });
+    if (typeof onDisconnect === 'function') {
+      Promise.resolve(onDisconnect({ shardId, code })).catch(err => {
+        logger.error('[GATEWAY onDisconnect Error]:', err);
+      });
+    }
     if (code === 4004) {
       loginController.markAuthFailed('Shard closed with 4004 (Authentication failed)');
     } else if (code === 4014) {
@@ -187,7 +211,13 @@ function attachGatewayDiagnostics(client, { tracker, loginController, enableVerb
 
   client.on('shardResume', (shardId, replayedEvents) => {
     tracker.lastDiscordError = null;
+    resumeCount += 1;
     logger.log(`[GATEWAY] Shard ${shardId} resumed. Events: ${replayedEvents}`);
+    if (typeof onResume === 'function') {
+      Promise.resolve(onResume({ shardId, replayedEvents })).catch(err => {
+        logger.error('[GATEWAY onResume Error]:', err);
+      });
+    }
   });
 
   client.on('debug', info => {
@@ -254,6 +284,15 @@ function attachGatewayDiagnostics(client, { tracker, loginController, enableVerb
       logger.warn(`[Discord REST Debug] ${info}`);
     }
   });
+
+  return {
+    getStats: () => ({
+      disconnectCount,
+      resumeCount,
+      lastDisconnectAt,
+      lastReadyAt
+    })
+  };
 }
 
 module.exports = {

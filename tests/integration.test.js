@@ -352,4 +352,93 @@ test('End-to-end flow: chat anti-spam, voice+cam tracking, monthly announcement,
   assert.equal(manualReset.ok, true);
   const afterManualReset = await getCompetitionStandings(guildId, { includeLiveVoice: false });
   assert.equal(afterManualReset.standings.users.length, 0);
+
+  // 5. Duplicate message replay (same message.id) must NOT double count, and Voice disconnect/reconcile must not accrue phantom time
+  const { defaultEventQueue } = require('../src/utils/eventQueue');
+  defaultEventQueue.reset();
+  defaultChatAntiSpam.reset();
+
+  const replayMsg = {
+    id: 'msg-replay-999',
+    guild: { id: guildId },
+    channelId: 'ch-chat',
+    author: { id: 'u-dedupe', username: 'DedupeUser', bot: false },
+    member: { roles: { cache: new Map() } },
+    system: false
+  };
+  await messageCreate.execute(replayMsg);
+  await messageCreate.execute(replayMsg); // exact replay on RESUME -> ignored
+
+  const afterReplay = await getCompetitionStandings(guildId, { includeLiveVoice: false });
+  const dedupeRow = afterReplay.standings.users.find(u => u.userId === 'u-dedupe');
+  assert.equal(dedupeRow.chatPoints, 1);
+
+  const {
+    pauseVoiceSessionsOnDisconnect,
+    reconcileActiveVoices,
+    getVoiceTrackerStatus
+  } = require(voicePath);
+
+  const origNow = Date.now;
+  let simTime = 5_000_000;
+  Date.now = () => simTime;
+  try {
+    await handleVoiceTransition({
+      id: 'u-stayer',
+      guild: { id: guildId, afkChannelId: 'vc-afk' },
+      channelId: 'vc-1',
+      mute: false,
+      deaf: false,
+      selfVideo: false,
+      member: { user: { id: 'u-stayer', username: 'Stayer', bot: false } }
+    });
+    await handleVoiceTransition({
+      id: 'u-leaver',
+      guild: { id: guildId, afkChannelId: 'vc-afk' },
+      channelId: 'vc-1',
+      mute: false,
+      deaf: false,
+      selfVideo: false,
+      member: { user: { id: 'u-leaver', username: 'Leaver', bot: false } }
+    });
+
+    simTime += 60_000; // 1 min before disconnect -> both earn 60s
+    await pauseVoiceSessionsOnDisconnect();
+    assert.equal(getVoiceTrackerStatus().pausedByDisconnect, true);
+
+    simTime += 300_000; // 5 min disconnected while u-leaver left Discord
+
+    // Reconcile on RESUME: only u-stayer is still in voiceStates.cache
+    reconcileActiveVoices({
+      guilds: {
+        cache: new Map([[guildId, {
+          id: guildId,
+          afkChannelId: 'vc-afk',
+          voiceStates: {
+            cache: new Map([['u-stayer', {
+              id: 'u-stayer',
+              guild: { id: guildId, afkChannelId: 'vc-afk' },
+              channelId: 'vc-1',
+              mute: false,
+              deaf: false,
+              selfVideo: false,
+              member: { user: { id: 'u-stayer', username: 'Stayer', bot: false } }
+            }]])
+          }
+        }]])
+      }
+    });
+
+    assert.equal(getVoiceTrackerStatus().pausedByDisconnect, false);
+    assert.equal(voiceSessions.size, 1); // u-leaver pruned, u-stayer retained cleanly
+
+    const reconciledStandings = await getCompetitionStandings(guildId, { includeLiveVoice: true });
+    const stayer = reconciledStandings.standings.users.find(u => u.userId === 'u-stayer');
+    const leaver = reconciledStandings.standings.users.find(u => u.userId === 'u-leaver');
+    assert.equal(stayer.voiceDuration, 60); // no phantom 300s from disconnect gap!
+    assert.equal(leaver.voiceDuration, 60);
+  } finally {
+    Date.now = origNow;
+    voiceSessions.clear();
+  }
 });
