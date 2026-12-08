@@ -10,6 +10,11 @@ const startWebServer = require('./utils/webServer');
 const registerCronJobs = require('./utils/cronJobs');
 const { checkCommandAccess } = require('./utils/roleHelper');
 const {
+  InvalidRequestTracker,
+  createLoginController,
+  attachGatewayDiagnostics
+} = require('./utils/gatewayGuard');
+const {
   scanActiveVoices,
   startVoiceSyncLoop,
   flushActiveVoiceSessions
@@ -114,69 +119,24 @@ client.on('interactionCreate', async interaction => {
   }
 });
 
-// ─── CHẨN ĐOÁN KẾT NỐI DISCORD ─────────────────────────────────
-let lastDiscordError = null;
-
-client.on('error', err => {
-  lastDiscordError = err.message;
-  console.error('❌ [Discord Client Error]:', err.message);
+// ─── LỚP BẢO VỆ GATEWAY & CHẨN ĐOÁN DISCORD ──────────────────
+const gatewayTracker = new InvalidRequestTracker();
+const loginController = createLoginController({
+  client,
+  getToken: () => process.env.DISCORD_TOKEN,
+  tracker: gatewayTracker
 });
 
-client.on('warn', info => {
-  console.warn(`[DISCORD WARN] ${info}`);
-});
-
-client.on('shardError', (error, shardId) => {
-  lastDiscordError = error.message;
-  console.error(`[GATEWAY ERROR] Shard ${shardId}:`, error);
-});
-
-client.on('shardDisconnect', (event, shardId) => {
-  lastDiscordError = `Shard ${shardId} disconnected: ${event?.code ?? 'unknown'}`;
-  console.error('[GATEWAY DISCONNECT]', {
-    shardId,
-    code: event?.code,
-    reason: event?.reason
-  });
-});
-
-client.on('shardReconnecting', shardId => {
-  console.warn(`[GATEWAY] Shard ${shardId} reconnecting`);
-});
-
-client.on('shardResume', (shardId, replayedEvents) => {
-  lastDiscordError = null;
-  console.log(`[GATEWAY] Shard ${shardId} resumed. Events: ${replayedEvents}`);
-});
-
-client.rest.on('rateLimited', info => {
-  lastDiscordError = `REST 429 (${info.route}, retryAfter=${info.retryAfter}ms, global=${info.global})`;
-  console.warn(`⏳ [Discord REST RateLimit] ${lastDiscordError}`);
-});
-
-client.rest.on('response', (req, res) => {
-  if (res && (res.status === 429 || res.status === 401 || res.status === 403 || res.status >= 500)) {
-    const retryAfter = res.headers?.get?.('retry-after');
-    const cfRay = res.headers?.get?.('cf-ray');
-    lastDiscordError = `REST HTTP ${res.status} on ${req.method} ${req.path}${retryAfter ? ` (Retry-After: ${retryAfter}s)` : ''}${cfRay ? ` [cf-ray: ${cfRay}]` : ''}`;
-    console.warn(`⚠️ [Discord REST Error] ${lastDiscordError}`);
-  }
-});
-
-client.rest.on('restDebug', info => {
-  if (/429|rate.?limit|retry|timeout|error|waiting/i.test(info) && !/token/i.test(info)) {
-    console.warn(`[Discord REST Debug] ${info}`);
-  }
-});
-
-client.on('debug', info => {
-  if (/Provided token:/i.test(info)) return;
-  console.log(`[DISCORD DEBUG] ${info}`);
+attachGatewayDiagnostics(client, {
+  tracker: gatewayTracker,
+  loginController,
+  enableVerboseDebug: process.env.DISCORD_DEBUG !== 'false'
 });
 
 // ─── BOT SẴN SÀNG HOẠT ĐỘNG ────────────────────────────────────
 client.once('clientReady', () => {
-  lastDiscordError = null;
+  gatewayTracker.lastDiscordError = null;
+  gatewayTracker.rateLimitUntil = 0;
   console.log(`✅ CAV Catty (${client.user.tag}) đã đăng nhập và sẵn sàng!`);
 
   client.user.setPresence({
@@ -215,24 +175,20 @@ const LOGIN_TIMEOUT_MS = 180 * 1000;
 
 async function bootstrap() {
   await connectDB();
-  startWebServer(client, () => lastDiscordError);
+  startWebServer(client, () => loginController.getState());
 
-  console.log('🔐 Đang đăng nhập Discord Gateway...');
   const loginWatchdog = setTimeout(() => {
     if (!client.isReady()) {
+      const state = loginController.getState();
       console.error(`❌ [GATEWAY WATCHDOG] Quá ${LOGIN_TIMEOUT_MS / 1000}s chưa READY.`);
       console.error('[GATEWAY WATCHDOG] Bot vẫn được giữ lại để chẩn đoán.');
-      console.error('[GATEWAY WATCHDOG] Last error:', lastDiscordError);
+      console.error('[GATEWAY WATCHDOG] State:', state);
     }
   }, LOGIN_TIMEOUT_MS);
   loginWatchdog.unref();
 
   try {
-    await client.login(process.env.DISCORD_TOKEN);
-  } catch (error) {
-    console.error('❌ [GATEWAY LOGIN ERROR]', error);
-    lastDiscordError = error.message;
-    throw error;
+    await loginController.loginBot();
   } finally {
     if (client.isReady()) {
       clearTimeout(loginWatchdog);

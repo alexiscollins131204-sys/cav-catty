@@ -463,6 +463,65 @@ test('takeTopNonExcluded stops fetching Discord members once limit is satisfied'
   assert.ok(fetchCalls <= 15, `Expected <= 15 fetches, got ${fetchCalls}`);
 });
 
+test('gatewayGuard enforces single login attempt, stops on fatal 401/4004 auth, and tracks 10m invalid requests', async () => {
+  const {
+    InvalidRequestTracker,
+    createLoginController,
+    isFatalAuthError
+  } = require('../src/utils/gatewayGuard');
+
+  const tracker = new InvalidRequestTracker({ windowMs: 600_000, warnThreshold: 3 });
+
+  // 429 scope='shared' updates retryAfter without burning invalid request quota
+  const sharedRes = tracker.recordHttpResponse({
+    status: 429,
+    method: 'GET',
+    path: '/channels/1',
+    retryAfterSeconds: 30,
+    scope: 'shared'
+  }, 1_000_000);
+  assert.equal(sharedRes.invalidCount10m, 0);
+  assert.equal(tracker.getRetryAfterRemainingSeconds(1_005_000), 25);
+
+  // 429 scope='user' + 403 + 401 count toward 10m invalid request limit and trigger early warning
+  tracker.recordHttpResponse({ status: 429, path: '/gateway/bot', retryAfterSeconds: 600, scope: 'user' }, 1_001_000);
+  tracker.recordHttpResponse({ status: 403, path: '/guilds/1' }, 1_002_000);
+  const third = tracker.recordHttpResponse({ status: 401, path: '/users/@me' }, 1_003_000);
+  assert.equal(third.invalidCount10m, 3);
+  assert.equal(third.shouldWarn, true);
+
+  // Old entries outside window prune cleanly
+  tracker.prune(1_605_000);
+  assert.equal(tracker.getSnapshot(1_605_000).invalidRequests10m, 0);
+
+  // Login lock: allows only 1 loginBot() call per process
+  let loginCalls = 0;
+  const silentLogger = { log: () => {}, warn: () => {}, error: () => {} };
+  const ctrl = createLoginController({
+    client: {
+      login: async () => {
+        loginCalls += 1;
+        return 'ok';
+      }
+    },
+    getToken: () => 'tok',
+    tracker,
+    logger: silentLogger
+  });
+
+  const first = await ctrl.loginBot();
+  const second = await ctrl.loginBot();
+  assert.equal(first.started, true);
+  assert.equal(second.started, false);
+  assert.equal(second.reason, 'already_started');
+  assert.equal(loginCalls, 1);
+
+  // Fatal auth error detection
+  assert.equal(isFatalAuthError({ code: 'TokenInvalid', message: 'Invalid token' }), true);
+  assert.equal(isFatalAuthError({ status: 401, message: 'Unauthorized' }), true);
+  assert.equal(isFatalAuthError({ status: 429, message: 'Rate limited' }), false);
+});
+
 test('renderLeaderboardCard produces valid PNG buffers for Voice Active and Chat cards', async () => {
   const { formatVoiceLeaderboardCell } = require('../src/commands/stats/voiceleaderboard');
   const formatted = formatVoiceLeaderboardCell({
