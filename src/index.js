@@ -74,42 +74,42 @@ client.on('interactionCreate', async interaction => {
     return;
   }
 
-  // /rules cho phép mọi thành viên xem thể lệ (có cooldown 15s nếu role thấp hơn bot để chống spam);
-  // role được cấp phép riêng (LEADERBOARD_ALLOWED_ROLE_IDS) chỉ được dùng /textleaderboard và /voiceleaderboard;
-  // các lệnh còn lại (/checkuser, /competition, /resetall) bắt buộc role cao hơn bot.
-  const access = await checkCommandAccess(interaction);
-  if (!access.allowed) {
-    if (interaction.commandName === 'rules' && interaction.guild) {
-      const key = `${interaction.guild.id}:${interaction.user.id}`;
-      const now = Date.now();
-      const expiresAt = rulesCooldowns.get(key) || 0;
-      if (now < expiresAt) {
-        const waitSec = Math.ceil((expiresAt - now) / 1000);
-        await interaction.reply({
-          content: `⏳ Vui lòng đợi **${waitSec}s** trước khi gọi lại \`/rules\`.`,
-          ephemeral: true
-        });
+  try {
+    // /rules cho phép mọi thành viên xem thể lệ (có cooldown 15s nếu role thấp hơn bot để chống spam);
+    // role được cấp phép riêng (LEADERBOARD_ALLOWED_ROLE_IDS) chỉ được dùng /textleaderboard và /voiceleaderboard;
+    // các lệnh còn lại (/checkuser, /competition, /resetall) bắt buộc role cao hơn bot.
+    const access = await checkCommandAccess(interaction);
+    if (!access.allowed) {
+      if (interaction.commandName === 'rules' && interaction.guild) {
+        const key = `${interaction.guild.id}:${interaction.user.id}`;
+        const now = Date.now();
+        const expiresAt = rulesCooldowns.get(key) || 0;
+        if (now < expiresAt) {
+          const waitSec = Math.ceil((expiresAt - now) / 1000);
+          await interaction.reply({
+            content: `⏳ Vui lòng đợi **${waitSec}s** trước khi gọi lại \`/rules\`.`,
+            ephemeral: true
+          });
+          return;
+        }
+        rulesCooldowns.set(key, now + RULES_COOLDOWN_MS);
+      } else {
+        const botRoleLabel = access.botRoleName ? `**@${access.botRoleName}**` : '**BOT**';
+        const message = access.reason === 'dm'
+          ? '❌ Lệnh này chỉ sử dụng được trong server Discord.'
+          : `🚫 Bạn cần role cao hơn ${botRoleLabel} (hoặc role được cấp phép cho leaderboard) mới gọi được lệnh này!`;
+        await interaction.reply({ content: message, ephemeral: true });
         return;
       }
-      rulesCooldowns.set(key, now + RULES_COOLDOWN_MS);
-    } else {
-      const botRoleLabel = access.botRoleName ? `**@${access.botRoleName}**` : '**BOT**';
-      const message = access.reason === 'dm'
-        ? '❌ Lệnh này chỉ sử dụng được trong server Discord.'
-        : `🚫 Bạn cần role cao hơn ${botRoleLabel} (hoặc role được cấp phép cho leaderboard) mới gọi được lệnh này!`;
-      await interaction.reply({ content: message, ephemeral: true });
-      return;
     }
-  }
 
-  try {
     await command.execute(interaction);
   } catch (error) {
     console.error(`[Lỗi thực thi lệnh ${interaction.commandName}]:`, error);
     if (interaction.replied || interaction.deferred) {
-      await interaction.followUp({ content: '❌ Đã có lỗi xảy ra khi xử lý lệnh này!', ephemeral: true });
+      await interaction.followUp({ content: '❌ Đã có lỗi xảy ra khi xử lý lệnh này!', ephemeral: true }).catch(() => {});
     } else {
-      await interaction.reply({ content: '❌ Đã có lỗi xảy ra khi xử lý lệnh này!', ephemeral: true });
+      await interaction.reply({ content: '❌ Đã có lỗi xảy ra khi xử lý lệnh này!', ephemeral: true }).catch(() => {});
     }
   }
 });
@@ -122,23 +122,31 @@ client.on('error', err => {
   console.error('❌ [Discord Client Error]:', err.message);
 });
 
-client.on('shardError', err => {
-  lastDiscordError = err.message;
-  console.error('❌ [Discord Shard Error]:', err.message);
+client.on('warn', info => {
+  console.warn(`[DISCORD WARN] ${info}`);
+});
+
+client.on('shardError', (error, shardId) => {
+  lastDiscordError = error.message;
+  console.error(`[GATEWAY ERROR] Shard ${shardId}:`, error);
 });
 
 client.on('shardDisconnect', (event, shardId) => {
-  lastDiscordError = `Shard ${shardId} disconnected (code ${event?.code ?? 'unknown'})`;
-  console.warn(`⚠️ [Discord] ${lastDiscordError}`);
+  lastDiscordError = `Shard ${shardId} disconnected: ${event?.code ?? 'unknown'}`;
+  console.error('[GATEWAY DISCONNECT]', {
+    shardId,
+    code: event?.code,
+    reason: event?.reason
+  });
 });
 
 client.on('shardReconnecting', shardId => {
-  console.warn(`🔄 [Discord] Shard ${shardId} đang thử kết nối lại...`);
+  console.warn(`[GATEWAY] Shard ${shardId} reconnecting`);
 });
 
-client.on('shardResume', shardId => {
+client.on('shardResume', (shardId, replayedEvents) => {
   lastDiscordError = null;
-  console.log(`✅ [Discord] Shard ${shardId} đã khôi phục kết nối.`);
+  console.log(`[GATEWAY] Shard ${shardId} resumed. Events: ${replayedEvents}`);
 });
 
 client.rest.on('rateLimited', info => {
@@ -162,12 +170,8 @@ client.rest.on('restDebug', info => {
 });
 
 client.on('debug', info => {
-  if (
-    /429|rate.?limit|gateway|connect|identify|session|waiting|close|error|failed/i.test(info) &&
-    !/token/i.test(info)
-  ) {
-    console.log(`[Discord Debug] ${info}`);
-  }
+  if (/Provided token:/i.test(info)) return;
+  console.log(`[DISCORD DEBUG] ${info}`);
 });
 
 // ─── BOT SẴN SÀNG HOẠT ĐỘNG ────────────────────────────────────
@@ -206,6 +210,7 @@ async function gracefulShutdown(signal) {
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 
+// ─── BOOTSTRAP ────────────────────────────────────────────────
 const LOGIN_TIMEOUT_MS = 180 * 1000;
 
 async function probeDiscordGatewayHttp(token) {
@@ -238,20 +243,26 @@ async function bootstrap() {
   console.log('🔐 Đang đăng nhập Discord Gateway...');
   const loginWatchdog = setTimeout(() => {
     if (!client.isReady()) {
-      console.error(
-        `❌ Quá ${LOGIN_TIMEOUT_MS / 1000}s vẫn chưa kết nối được Discord Gateway` +
-        `${lastDiscordError ? ` (${lastDiscordError})` : ' (khả năng IP server bị Discord rate-limit/chặn)'}. Đang thoát để khởi động lại...`
-      );
-      process.exit(1);
+      console.error(`❌ [GATEWAY WATCHDOG] Quá ${LOGIN_TIMEOUT_MS / 1000}s chưa READY.`);
+      console.error('[GATEWAY WATCHDOG] Bot vẫn được giữ lại để chẩn đoán.');
+      console.error('[GATEWAY WATCHDOG] Last error:', lastDiscordError);
     }
   }, LOGIN_TIMEOUT_MS);
   loginWatchdog.unref();
 
-  await client.login(process.env.DISCORD_TOKEN);
-  clearTimeout(loginWatchdog);
+  try {
+    await client.login(process.env.DISCORD_TOKEN);
+  } catch (error) {
+    console.error('❌ [GATEWAY LOGIN ERROR]', error);
+    lastDiscordError = error.message;
+    throw error;
+  } finally {
+    if (client.isReady()) {
+      clearTimeout(loginWatchdog);
+    }
+  }
 }
 
 bootstrap().catch(err => {
   console.error('❌ Khởi động bot thất bại:', err);
-  process.exit(1);
 });
