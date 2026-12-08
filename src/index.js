@@ -111,8 +111,41 @@ client.on('interactionCreate', async interaction => {
   }
 });
 
+// ─── CHẨN ĐOÁN KẾT NỐI DISCORD ─────────────────────────────────
+let lastDiscordError = null;
+
+client.on('error', err => {
+  lastDiscordError = err.message;
+  console.error('❌ [Discord Client Error]:', err.message);
+});
+
+client.on('shardError', err => {
+  lastDiscordError = err.message;
+  console.error('❌ [Discord Shard Error]:', err.message);
+});
+
+client.on('shardDisconnect', (event, shardId) => {
+  lastDiscordError = `Shard ${shardId} disconnected (code ${event?.code ?? 'unknown'})`;
+  console.warn(`⚠️ [Discord] ${lastDiscordError}`);
+});
+
+client.on('shardReconnecting', shardId => {
+  console.warn(`🔄 [Discord] Shard ${shardId} đang thử kết nối lại...`);
+});
+
+client.on('shardResume', shardId => {
+  lastDiscordError = null;
+  console.log(`✅ [Discord] Shard ${shardId} đã khôi phục kết nối.`);
+});
+
+client.rest.on('rateLimited', info => {
+  lastDiscordError = `REST 429 (${info.route}, retryAfter=${info.retryAfter}ms, global=${info.global})`;
+  console.warn(`⏳ [Discord REST RateLimit] ${lastDiscordError}`);
+});
+
 // ─── BOT SẴN SÀNG HOẠT ĐỘNG ────────────────────────────────────
 client.once('ready', () => {
+  lastDiscordError = null;
   console.log(`✅ CAV Catty (${client.user.tag}) đã đăng nhập và sẵn sàng!`);
 
   client.user.setPresence({
@@ -146,10 +179,26 @@ async function gracefulShutdown(signal) {
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 
+const LOGIN_TIMEOUT_MS = 45 * 1000;
+
 async function bootstrap() {
   await connectDB();
-  startWebServer();
+  startWebServer(client, () => lastDiscordError);
+
+  console.log('🔐 Đang đăng nhập Discord Gateway...');
+  const loginWatchdog = setTimeout(() => {
+    if (!client.isReady()) {
+      console.error(
+        `❌ Quá ${LOGIN_TIMEOUT_MS / 1000}s vẫn chưa kết nối được Discord Gateway` +
+        `${lastDiscordError ? ` (${lastDiscordError})` : ' (khả năng IP server bị Discord rate-limit/chặn)'}. Đang thoát để khởi động lại...`
+      );
+      process.exit(1);
+    }
+  }, LOGIN_TIMEOUT_MS);
+  loginWatchdog.unref();
+
   await client.login(process.env.DISCORD_TOKEN);
+  clearTimeout(loginWatchdog);
 }
 
 bootstrap().catch(err => {

@@ -322,6 +322,22 @@ test('checkCommandAccess allows role 1252662774174318696 ONLY for /textleaderboa
   assert.equal((await checkCommandAccess(makeModInteraction({ commandName: 'checkuser', hasModRole: false, callerPos: 60 }))).allowed, true);
 });
 
+test('webServer.buildHealthStatus reports 503-ready degraded state when Discord is disconnected', () => {
+  const startWebServer = require('../src/utils/webServer');
+  const offlineStatus = startWebServer.buildHealthStatus({ isReady: () => false }, 'REST 429');
+  assert.equal(offlineStatus.discordReady, false);
+  assert.equal(offlineStatus.status, 'degraded');
+  assert.equal(offlineStatus.lastDiscordError, 'REST 429');
+
+  const onlineStatus = startWebServer.buildHealthStatus(
+    { isReady: () => true, user: { tag: 'CAV Catty#1234' }, ws: { status: 0, ping: 42 } },
+    null
+  );
+  assert.equal(onlineStatus.discordReady, true);
+  assert.equal(onlineStatus.status, 'online');
+  assert.equal(onlineStatus.botTag, 'CAV Catty#1234');
+});
+
 test('renderLeaderboardCard produces valid PNG buffers for Voice Active and Chat cards', async () => {
   const { formatVoiceLeaderboardCell } = require('../src/commands/stats/voiceleaderboard');
   const formatted = formatVoiceLeaderboardCell({
